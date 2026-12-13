@@ -95,7 +95,7 @@
   }
   .wn-lobby-inner {
     width: 100%;
-    max-width: 540px;
+    max-width: 480px;
     display: flex;
     flex-direction: column;
     gap: var(--space-16);
@@ -166,13 +166,37 @@
     color: var(--error);
     font-size: var(--font-size-14);
   }
-  .wn-lobby-note {
-    font-size: var(--font-size-12);
-    line-height: 1.5;
-    color: var(--muted);
-    margin: 0;
+  .wn-lobby-points {
+    list-style: none;
+    margin: var(--space-4) 0 0;
+    padding: var(--space-14) 0 0;
+    border-top: var(--space-1) solid var(--border);
+    display: grid;
+    gap: var(--space-10);
   }
-  .wn-lobby-note a {
+  .wn-lobby-point {
+    display: grid;
+    grid-template-columns: var(--space-18) minmax(0, 1fr);
+    gap: var(--space-10);
+    align-items: start;
+    font-size: var(--font-size-12);
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  .wn-lobby-point-icon {
+    color: var(--primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--space-18);
+    height: var(--space-18);
+  }
+  .wn-lobby-point-icon svg {
+    width: var(--space-18);
+    height: var(--space-18);
+    display: block;
+  }
+  .wn-lobby-point a {
     color: var(--accent-text);
     text-decoration: underline;
     text-underline-offset: var(--space-2);
@@ -234,7 +258,7 @@
   }
   body.outside-room:not(.immersive) .stage:not(:fullscreen) {
     aspect-ratio: auto;
-    min-height: clamp(320px, 38vw, 480px);
+    min-height: clamp(280px, 30vw, 380px);
   }
   body.idle-player:not(.outside-room):not(.theater):not(.immersive) .stage:not(:fullscreen) {
     aspect-ratio: auto;

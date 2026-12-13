@@ -125,6 +125,9 @@ setBtn($('close-room'), 'logout', 'Leave room');
 setBtn($('section-tab-room'), 'armchair-2', 'Room');
 setBtn($('section-tab-queue'), 'queue-cards', 'Queue');
 setBtn($('section-tab-media'), 'clapperboard', 'Media');
+$('lobby-icon-stream').replaceChildren(icon(document, 'clapperboard'));
+$('lobby-icon-friends').replaceChildren(icon(document, 'users'));
+$('lobby-icon-privacy').replaceChildren(icon(document, 'lock'));
 $('library-signed-out-icon').replaceChildren(icon(document, 'clapperboard'));
 
 const prefs = loadPrefs();
@@ -1003,13 +1006,13 @@ function updateAuthUI() {
   $('library-content').hidden = !signedIn;
   const isInvite = Boolean(pendingRoomId && !signedIn);
   $('lobby-heading').textContent = isInvite
-    ? 'Join the room'
-    : 'Watch your Plex library with friends';
+    ? 'Join the watch party'
+    : 'Watch Plex together';
   $('lobby-pitch').textContent = isInvite
-    ? 'Sign in with Plex to jump in. You\u2019ll play straight from a Plex server shared with you (or your own copy of the same title), and WatchNight will keep everyone in sync.'
+    ? 'Sign in with Plex to hop into this room and watch in sync.'
     : signedIn
-      ? 'Hit Play on anything below to open a room right away, or start an empty room and drop the link in chat first.'
-      : 'Pick a movie or show, send friends a room link, and watch together. Everyone streams straight from a shared Plex server—or their own library if they have the same title—while WatchNight keeps play, pause, and scrubbing in time.';
+      ? 'Play anything below to open a room, or start an empty one first.'
+      : 'Pick a movie or show, drop a link in chat, and watch in sync.';
   if (!currentRoomId) renderOutsideRoomPanels();
 }
 

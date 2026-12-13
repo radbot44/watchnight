@@ -91,9 +91,9 @@
                       <circle cx="737.35" cy="634.45" r="48.3813" fill="none" stroke="currentColor" stroke-width="35.3374" />
                       <line x1="601.9475" x2="753.8625" y1="743.0031" y2="743.0031" stroke="var(--secondary)" stroke-width="53.0061" stroke-linecap="butt" />
                     </svg>
-                    <h1 id="lobby-heading" class="wn-lobby-heading">Watch your Plex library with friends</h1>
+                    <h1 id="lobby-heading" class="wn-lobby-heading">Watch Plex together</h1>
                   </div>
-                  <p id="lobby-pitch" class="wn-lobby-pitch">Pick a movie or show, send friends a room link, and watch together. Everyone streams straight from a shared Plex server—or their own library if they have the same title—while WatchNight keeps play, pause, and scrubbing in time.</p>
+                  <p id="lobby-pitch" class="wn-lobby-pitch">Pick a movie or show, drop a link in chat, and watch in sync.</p>
                   <div id="lobby-signed-out" class="wn-lobby-actions">
                     <button id="plex-signin-btn" class="primary wn-signin-btn" type="button">
                       <img src="/assets/plex-icon.png" alt="" class="wn-plex-img" />
@@ -108,7 +108,20 @@
                     </form>
                   </div>
                   <p id="lobby-error" class="wn-error-line" role="alert" hidden></p>
-                  <p id="lobby-note" class="wn-lobby-note">Video plays straight from Plex to your browser, and your Plex login stays on your device. Want friends to join without a Plex account, or watch local uploads and YouTube? Run your own <a href="https://uburoom.com" target="_blank" rel="noopener noreferrer">uburoom</a>.</p>
+                  <ul class="wn-lobby-points">
+                    <li class="wn-lobby-point">
+                      <span id="lobby-icon-stream" class="wn-lobby-point-icon" aria-hidden="true"></span>
+                      <span>Video plays straight from Plex to your browser—never through us.</span>
+                    </li>
+                    <li class="wn-lobby-point">
+                      <span id="lobby-icon-friends" class="wn-lobby-point-icon" aria-hidden="true"></span>
+                      <span>Watch from a shared Plex server, or match your own copy.</span>
+                    </li>
+                    <li class="wn-lobby-point">
+                      <span id="lobby-icon-privacy" class="wn-lobby-point-icon" aria-hidden="true"></span>
+                      <span>Your Plex login stays on your device · <a href="https://uburoom.com" target="_blank" rel="noopener noreferrer">Self-host uburoom</a> for guest links</span>
+                    </li>
+                  </ul>
                 </div>
               </div>
 
