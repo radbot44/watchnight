@@ -15,7 +15,7 @@ const EMPTY_TTL_MS = 6 * 3600_000;
 const MEDIA_KEYS = [
   'id', 'guid', 'extraGuids', 'originMachineId', 'ratingKey', 'partKey', 'partSize',
   'container', 'videoCodec', 'audioCodec', 'width', 'height', 'bitrateKbps',
-  'title', 'subtitle', 'year', 'durationMs', 'audioTracks', 'subtitleTracks', 'addedBy',
+  'title', 'subtitle', 'type', 'thumb', 'year', 'durationMs', 'audioTracks', 'subtitleTracks', 'addedBy',
 ];
 const SECRET_RE = /(https?:\/\/|x-plex-token|token=)/i;
 
@@ -80,7 +80,7 @@ export class RoomDurableObject extends DurableObject {
     this.roomId = null;
     this.room = null;
     this.queue = [];
-    this.allHosts = false;
+    this.allHosts = true;
     this.loaded = false;
     this.coordinator = createRoomCoordinator({
       authorize: policyAuthorize,
@@ -109,7 +109,7 @@ export class RoomDurableObject extends DurableObject {
     const saved = await this.ctx.storage.get('room');
     this.roomId = saved?.roomId || roomId;
     this.queue = Array.isArray(saved?.queue) ? saved.queue : [];
-    this.allHosts = Boolean(saved?.allHosts);
+    this.allHosts = saved?.allHosts ?? true;
     if (saved?.creatorId) this.mountRoom(saved);
     this.loaded = true;
   }

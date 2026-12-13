@@ -5,114 +5,585 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="darkreader-lock" />
     <meta name="theme-color" content="#101217" />
-    <title>Watch Night by Uburoom</title>
+    <title>WatchNight by uburoom</title>
+    <link rel="preload" href="/assets/fonts/UburoomSans-Variable.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/DMSans-Variable.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="icon" href="/assets/uburoom-favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/assets/uburoom-favicon.ico" sizes="any" />
+    <script>
+      if (localStorage.getItem('watchnight.plex.token') && localStorage.getItem('watchnight.plex.user')) {
+        document.documentElement.dataset.signedIn = 'true';
+      }
+    </script>
+    <script defer src="/theme.js"></script>
     <link rel="stylesheet" href="/styles/tokens.css" />
     <link rel="stylesheet" href="/styles/base.css" />
+    <link rel="stylesheet" href="/styles/share.css" />
+    <link rel="stylesheet" href="/styles/controls.css" />
+    <link rel="stylesheet" href="/styles/panels.css" />
+    <link rel="stylesheet" href="/styles/dialogs.css" />
+    <link rel="stylesheet" href="/styles/session.css" />
+    <link rel="stylesheet" href="/styles/transport-bar.css" />
+    <link rel="stylesheet" href="/styles/player.css" />
+    <link rel="stylesheet" href="/styles/tracks-menu.css" />
+    <link rel="stylesheet" href="/styles/toasts.css" />
+    <link rel="stylesheet" href="/styles/popover.css" />
+    <link rel="stylesheet" href="/styles/room.css" />
+    <link rel="stylesheet" href="/styles/rooms.css" />
+    <link rel="stylesheet" href="/styles/account.css" />
+    <link rel="stylesheet" href="/styles/library.css" />
+    <link rel="stylesheet" href="/styles/queue.css" />
+    <link rel="stylesheet" href="/styles/layout.css" />
+    <link rel="stylesheet" href="/styles/exceptions.css" />
     <link rel="stylesheet" href="/style.css" />
-    <script defer src="/theme.js"></script>
   </head>
-  <body>
-    <svg id="icon-sprite" hidden aria-hidden="true" width="0" height="0"></svg>
+  <body id="watch-body" class="idle-player">
+    <svg id="icon-sprite" class="icon-sprite" hidden aria-hidden="true" width="0" height="0"></svg>
 
-    <header class="topbar">
-      <button id="brand-btn" class="brand-btn" type="button" aria-label="Watch Night home">
-        <span id="brand-mark" class="brand-mark"></span>
-        <span class="brand-word"><span class="brand-watch">watch</span> <span class="brand-night">night</span></span>
-        <span class="brand-by">by uburoom</span>
-      </button>
-      <div id="now-playing-bar" class="now-playing-bar" hidden></div>
-      <span id="room-status" class="room-status" hidden></span>
-      <div class="topbar-actions">
-        <button id="copy-link-btn" class="quiet compact-btn" type="button" hidden></button>
-        <button id="drawer-toggle-btn" class="icon-btn" type="button" hidden aria-label="Toggle panel" aria-pressed="true"></button>
-        <button id="theme-toggle" class="appearance-toggle" type="button" role="switch" aria-checked="false">
-          <span class="appearance-track"><span class="appearance-thumb"></span></span>
+    <main>
+      <header class="account" id="account" aria-label="Account and appearance">
+        <button id="brand-btn" class="wn-brand-btn" type="button" aria-label="WatchNight by uburoom">
+          <span class="wn-brand-title">WatchNight</span>
+          <span class="wn-brand-by">by</span>
+          <svg
+            class="wn-uburoom-wordmark"
+            viewBox="66.5 500.0 944.16 293.5061"
+            role="img"
+            aria-label="uburoom"
+          >
+            <path fill="var(--orange)" fill-rule="evenodd" d="M 90.5 571.5 H 131.5 V 629.2 C 131.5 649.6 135.4 660.2 150.6 660.2 C 163.3 660.2 169.5 650.3 169.5 630.4 V 571.5 H 211.5 V 696.5 H 169.5 V 682.8 C 160.3 694.1 148.0 700.4 133.0 700.4 C 104.7 700.4 90.5 681.8 90.5 651.2 Z" />
+            <path fill="var(--orange)" fill-rule="evenodd" d="M 220.5 524 H 261.5 V 584.9 C 270.5 574.0 283.7 568.4 299.1 568.4 C 333.5 568.4 359.4 597.0 359.4 634.9 C 359.4 673.4 334.0 700.5 299.1 700.5 C 283.3 700.5 270.2 694.6 261.5 683.7 V 696.5 H 220.5 Z M 317.8 633.45 A 28.05 27.85 0 1 0 261.7 633.45 A 28.05 27.85 0 1 0 317.8 633.45 Z" />
+            <path fill="var(--orange)" fill-rule="evenodd" d="M 90.5 571.5 H 131.5 V 629.2 C 131.5 649.6 135.4 660.2 150.6 660.2 C 163.3 660.2 169.5 650.3 169.5 630.4 V 571.5 H 211.5 V 696.5 H 169.5 V 682.8 C 160.3 694.1 148.0 700.4 133.0 700.4 C 104.7 700.4 90.5 681.8 90.5 651.2 Z" transform="translate(264.9600 0)" />
+            <path fill="var(--text)" fill-rule="evenodd" d="M 496.5 571.5 H 537.5 V 587.8 C 546.0 575.0 557.7 568.5 572.5 568.5 V 608.5 C 558.7 608.5 548.0 611.3 542.5 620.1 C 538.8 626.0 538.5 634.1 538.5 646.5 V 696.5 H 496.5 Z" transform="translate(-9.5400 0)" />
+            <circle cx="618.4600" cy="634.4500" r="48.3813" fill="none" stroke="var(--text)" stroke-width="35.3374" />
+            <circle cx="737.3500" cy="634.4500" r="48.3813" fill="none" stroke="var(--text)" stroke-width="35.3374" />
+            <path fill="var(--text)" fill-rule="evenodd" d="M 823.5 696.5 V 571.5 H 862.5 V 584.9 C 870.5 573.2 881.5 567.6 894.6 567.6 C 910.9 567.6 922.9 574.5 930.4 587.9 C 938.7 575.0 951.9 567.6 967.3 567.6 C 995.1 567.6 1010.7 586.5 1010.7 619.1 V 696.5 H 968.5 V 634.3 C 968.5 615.0 963.3 606.1 953.1 606.1 C 942.8 606.1 937.5 615.0 937.5 634.3 V 696.5 H 896.5 V 635.0 C 896.5 615.6 891.9 606.4 880.2 606.4 C 868.6 606.4 864.5 616.6 864.5 635.0 V 696.5 Z" transform="translate(-24.0400 0)" />
+            <line x1="601.9475" x2="753.8625" y1="743.0031" y2="743.0031" stroke="var(--pink)" stroke-width="53.0061" stroke-linecap="butt" />
+          </svg>
         </button>
-        <div id="account-pill" class="account-pill" hidden>
-          <span id="account-name"></span>
-          <button id="signout-btn" class="icon-btn" type="button" aria-label="Sign out"></button>
-        </div>
-      </div>
-    </header>
-
-    <section id="lobby-view" class="lobby-view">
-      <div class="card lobby-card">
-        <h1 class="lobby-title">Watch Night</h1>
-        <p id="lobby-pitch" class="lobby-pitch">Watch your Plex library in sync with friends.</p>
-        <div id="lobby-signed-out" class="lobby-stack">
-          <button id="plex-signin-btn" class="primary full-btn" type="button">
-            <img src="/assets/plex-icon.png" alt="" class="plex-img" />
-            <span>Sign in with Plex</span>
+        <div class="account-actions">
+          <span id="room-status" class="wn-room-status" hidden></span>
+          <button
+            id="theme-toggle"
+            class="appearance-toggle"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-label="Theme: Dark. Switch to light."
+            title="Theme: Dark. Switch to light."
+          >
+            <span class="appearance-track" aria-hidden="true"><span class="appearance-thumb"></span></span>
           </button>
+          <span id="account-pill" class="identity-group" hidden>
+            <span class="identity quiet" aria-label="Signed in as">
+              <span id="account-icon" class="identity-icon" aria-hidden="true"></span>
+              <span id="account-name" class="identity-name"></span>
+            </span>
+            <button id="signout-btn" class="icon-button" type="button" aria-label="Sign out" title="Sign out"></button>
+          </span>
         </div>
-        <div id="lobby-signed-in" class="lobby-stack" hidden>
-          <button id="create-room-btn" class="primary full-btn" type="button">Start a Watch Night</button>
-          <form id="join-form" class="join-row">
-            <input id="join-input" type="text" placeholder="Room code or link" autocomplete="off" />
-            <button class="quiet" type="submit">Join</button>
-          </form>
-        </div>
-        <p id="lobby-error" class="error-line" hidden></p>
-      </div>
-    </section>
+      </header>
 
-    <section id="room-view" class="room-view" hidden>
-      <div class="theater-col">
-        <div id="stage" class="stage">
-          <video id="video" playsinline></video>
-          <canvas id="ubuplayer-canvas" class="ubuplayer-canvas" hidden></canvas>
-          <div id="subtitle-cues" class="subtitle-cues" aria-hidden="true"></div>
-          <div id="stage-status" class="stage-status" hidden></div>
-          <button id="autoplay-pill" class="primary autoplay-pill" type="button" hidden>Click to join playback</button>
-        </div>
-        <div class="transport">
-          <button id="play-btn" class="icon-btn" type="button" aria-label="Play"></button>
-          <button id="back-btn" class="icon-btn" type="button" aria-label="Back 15s"></button>
-          <button id="fwd-btn" class="icon-btn" type="button" aria-label="Forward 15s"></button>
-          <button id="next-btn" class="icon-btn" type="button" aria-label="Next"></button>
-          <div class="scrub-wrap">
-            <div id="scrub-track" class="scrub-track">
-              <div id="scrub-buffered" class="scrub-buffered"></div>
-              <div id="scrub-played" class="scrub-played"></div>
-            </div>
-            <input id="scrub-input" class="scrub-input" type="range" min="0" max="1000" value="0" aria-label="Seek" />
+      <section id="lobby-view" class="wn-lobby-view">
+        <div class="card wn-lobby-card">
+          <h1 class="wn-lobby-title">WatchNight</h1>
+          <p id="lobby-pitch" class="wn-lobby-pitch">Watch your Plex library in sync with friends.</p>
+          <div id="lobby-signed-out" class="wn-lobby-stack">
+            <button id="plex-signin-btn" class="primary wn-full-btn" type="button">
+              <img src="/assets/plex-icon.png" alt="" class="wn-plex-img" />
+              <span>Sign in with Plex</span>
+            </button>
           </div>
-          <span id="time-label" class="time-label">0:00 / 0:00</span>
-          <button id="mute-btn" class="icon-btn" type="button" aria-label="Mute"></button>
-          <input id="vol-input" class="vol-input" type="range" min="0" max="1" step="0.02" value="1" aria-label="Volume" />
-          <div class="popover-anchor">
-            <button id="settings-btn" class="icon-btn" type="button" aria-label="Player settings"></button>
-            <div id="settings-popover" class="settings-popover" hidden>
-              <label class="pop-field"><span>Quality</span><select id="quality-select"></select></label>
-              <label class="pop-field"><span>Audio</span><select id="audio-select"></select></label>
-              <label class="pop-field"><span>Subtitles</span><select id="subtitle-select"></select></label>
-            </div>
+          <div id="lobby-signed-in" class="wn-lobby-stack" hidden>
+            <button id="create-room-btn" class="primary wn-full-btn" type="button">Start a WatchNight</button>
+            <form id="join-form" class="wn-join-row">
+              <input id="join-input" type="text" placeholder="Room code or link" autocomplete="off" />
+              <button class="quiet" type="submit">Join</button>
+            </form>
           </div>
-          <button id="fs-btn" class="icon-btn" type="button" aria-label="Fullscreen"></button>
+          <p id="lobby-error" class="wn-error-line" role="alert" hidden></p>
         </div>
-      </div>
+      </section>
 
-      <aside id="drawer" class="drawer">
-        <div class="drawer-tabs" role="tablist">
-          <button class="tab-btn" data-tab="queue" role="tab" aria-selected="true" type="button"></button>
-          <button class="tab-btn" data-tab="library" role="tab" aria-selected="false" type="button"></button>
-          <button class="tab-btn" data-tab="viewers" role="tab" aria-selected="false" type="button"></button>
+      <section id="app" class="app" hidden>
+        <section class="screen-column">
+          <section id="viewing-section" class="viewing-section" aria-label="Room player">
+            <div class="stage paused" id="stage" tabindex="-1">
+              <video id="video" class="video" playsinline preload="auto"></video>
+              <canvas id="ubuplayer-canvas" class="video ubuplayer-canvas" hidden></canvas>
+
+              <div id="empty-stage" class="empty-stage">
+                <span class="empty-symbol">
+                  <svg class="empty-oomark" viewBox="528.41 544.4 298.99 249.1061" width="68" height="56" aria-hidden="true">
+                    <circle class="oomark-eye" cx="618.46" cy="634.45" r="48.3813" fill="none" stroke="currentColor" stroke-width="35.3374" />
+                    <circle class="oomark-eye" cx="737.35" cy="634.45" r="48.3813" fill="none" stroke="currentColor" stroke-width="35.3374" />
+                    <line class="oomark-mouth" x1="601.9475" x2="753.8625" y1="743.0031" y2="743.0031" stroke="var(--secondary)" stroke-width="53.0061" stroke-linecap="butt" />
+                  </svg>
+                </span>
+                <h1 id="empty-title">Nothing playing yet</h1>
+                <p id="empty-hint" class="empty-hint">Pick a movie or episode from Media below to start watching together.</p>
+                <div class="empty-actions">
+                  <button id="empty-browse" class="empty-browse primary" type="button"></button>
+                  <button id="empty-share" class="empty-share quiet" type="button"></button>
+                </div>
+              </div>
+
+              <div class="player-chrome title-bar">
+                <div class="media-heading">
+                  <h1 id="title">Watch together</h1>
+                  <p id="details"></p>
+                  <p id="viewers" class="viewers"></p>
+                </div>
+              </div>
+
+              <button id="join-playback" class="join-playback center-play" type="button" aria-label="Play" title="Play" hidden></button>
+              <p id="ready-status" class="ready-status" role="status"></p>
+
+              <div class="player-chrome transport" role="group" aria-label="Playback controls">
+                <div id="timeline-row" class="timeline-row" data-media-controls>
+                  <span id="time" class="time">0:00</span>
+                  <input id="timeline" class="timeline" type="range" min="0" max="60" step="0.1" value="0" aria-label="Playback position" disabled />
+                  <div id="timeline-tooltip" class="timeline-tooltip" hidden></div>
+                  <span id="duration" class="time">0:00</span>
+                  <select id="chapters" hidden></select>
+                </div>
+                <div class="transport-row">
+                  <div class="playback-buttons" data-media-controls>
+                    <button id="player-play" class="player-button" type="button" aria-label="Play" title="Play"></button>
+                    <button id="previous" class="player-button" type="button" aria-label="Restart" title="Restart"></button>
+                    <button id="seek-back" class="seek-back player-button" type="button" aria-label="Seek back 15 seconds" title="Seek back 15 seconds"></button>
+                    <button id="seek-forward" class="seek-forward player-button" type="button" aria-label="Seek forward 15 seconds" title="Seek forward 15 seconds"></button>
+                    <button id="next" class="player-button" type="button" aria-label="Next video" title="Next video"></button>
+                  </div>
+                  <div class="player-tools">
+                    <button id="notifications-toggle" type="button" hidden aria-pressed="false"></button>
+                    <button id="captions-toggle" data-media-controls class="captions-toggle player-button" type="button" aria-label="Enable subtitles" title="Enable subtitles" aria-pressed="false" disabled></button>
+                    <button id="tracks-open" data-media-controls class="tracks-open player-button" type="button" title="Player settings" aria-label="Player settings" aria-haspopup="true" aria-expanded="false"></button>
+                    <div class="volume-control" data-media-controls>
+                      <button id="player-mute" class="player-mute player-button" type="button" aria-label="Mute" title="Mute" aria-pressed="false"></button>
+                      <input id="player-volume" class="player-volume" type="range" min="0" max="100" step="1" value="100" aria-label="Volume percentage" />
+                    </div>
+                    <button id="pip" data-media-controls class="pip player-button" type="button" title="Picture-in-Picture" aria-label="Picture-in-Picture" aria-pressed="false" disabled></button>
+                    <button id="theater" class="theater player-button" type="button" title="Theater mode" aria-label="Theater mode" aria-pressed="false"></button>
+                    <button id="fullscreen" class="fullscreen player-button" type="button" title="Fullscreen" aria-label="Fullscreen"></button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="pip-placeholder" class="pip-placeholder" hidden aria-label="Picture-in-Picture active">
+                <div class="pip-placeholder-content">
+                  <p>Playing in Picture-in-Picture</p>
+                  <button id="pip-return" class="primary" type="button">Return video</button>
+                </div>
+              </div>
+              <p id="seek-feedback" class="seek-feedback" role="status" hidden></p>
+
+              <dialog id="tracks-dialog" class="tracks-dialog watch-dialog" aria-labelledby="tracks-title">
+                <header>
+                  <h2 id="tracks-title">Player settings</h2>
+                  <button id="tracks-close" class="icon-button" type="button" aria-label="Close" title="Close" autofocus></button>
+                </header>
+                <nav class="player-settings-nav" aria-label="Player settings sections">
+                  <button type="button" data-player-section="playback" aria-controls="player-page-playback" aria-current="true">Playback</button>
+                  <button type="button" data-player-section="subtitles" aria-controls="player-page-subtitles" aria-current="false">Subtitles</button>
+                  <button type="button" data-player-section="media" aria-controls="player-page-media" aria-current="false">Media information</button>
+                </nav>
+                <div class="player-settings-body">
+                  <div class="player-settings-grid" id="player-page-playback">
+                    <section class="settings-panel settings-group">
+                      <h3>Video</h3>
+                      <div class="settings-field">
+                        <p id="quality-notice" class="quality-notice hint" role="status"></p>
+                        <label for="quality">Quality</label>
+                        <select id="quality" class="quality" aria-label="Playback quality">
+                          <option value="direct">Original</option>
+                          <option value="1080p20">1080p · 20 Mbps</option>
+                          <option value="1080p12">1080p · 12 Mbps</option>
+                          <option value="1080p8">1080p · 8 Mbps</option>
+                          <option value="720p4">720p · 4 Mbps</option>
+                          <option value="720p2">720p · 2 Mbps</option>
+                        </select>
+                      </div>
+                      <div class="settings-field">
+                        <label for="hdr-mode">HDR</label>
+                        <select id="hdr-mode" hidden>
+                          <option value="auto">Auto</option>
+                          <option value="hdr">HDR</option>
+                          <option value="sdr">SDR</option>
+                        </select>
+                        <div id="hdr-mode-group" class="button-group watch-segmented" role="group" aria-label="HDR">
+                          <button type="button" class="group-button" data-value="auto" aria-pressed="true">Auto</button>
+                          <button type="button" class="group-button" data-value="hdr" aria-pressed="false">HDR</button>
+                          <button type="button" class="group-button" data-value="sdr" aria-pressed="false">SDR</button>
+                        </div>
+                        <p id="hdr-mode-hint" class="hint"></p>
+                      </div>
+                      <div class="settings-field">
+                        <details id="video-advanced-settings" class="video-advanced">
+                          <summary>Advanced</summary>
+                          <div class="video-advanced-body">
+                            <div class="settings-field">
+                              <label for="video-tonemap">Tone mapping</label>
+                              <select id="video-tonemap" hidden>
+                                <option value="dynamic">Dynamic</option>
+                                <option value="static">Static</option>
+                              </select>
+                              <div id="video-tonemap-group" class="button-group watch-segmented" role="group" aria-label="Tone mapping">
+                                <button type="button" class="group-button" data-value="dynamic" aria-pressed="true">Dynamic</button>
+                                <button type="button" class="group-button" data-value="static" aria-pressed="false">Static</button>
+                              </div>
+                            </div>
+                            <div class="settings-field">
+                              <label for="video-deband">Debanding</label>
+                              <select id="video-deband" hidden>
+                                <option value="auto">Auto</option>
+                                <option value="on">On</option>
+                                <option value="off">Off</option>
+                              </select>
+                              <div id="video-deband-group" class="button-group watch-segmented" role="group" aria-label="Debanding">
+                                <button type="button" class="group-button" data-value="auto" aria-pressed="true">Auto</button>
+                                <button type="button" class="group-button" data-value="on" aria-pressed="false">On</button>
+                                <button type="button" class="group-button" data-value="off" aria-pressed="false">Off</button>
+                              </div>
+                            </div>
+                            <div class="settings-field">
+                              <label for="video-scaling">Scaling</label>
+                              <select id="video-scaling" hidden>
+                                <option value="high">High</option>
+                                <option value="standard">Standard</option>
+                              </select>
+                              <div id="video-scaling-group" class="button-group watch-segmented" role="group" aria-label="Scaling">
+                                <button type="button" class="group-button" data-value="high" aria-pressed="true">High</button>
+                                <button type="button" class="group-button" data-value="standard" aria-pressed="false">Standard</button>
+                              </div>
+                            </div>
+                            <div class="settings-field">
+                              <label for="ubuplayer-buffer">Buffer size</label>
+                              <select id="ubuplayer-buffer" hidden>
+                                <option value="auto">Auto</option>
+                                <option value="large">Large</option>
+                                <option value="max">Max</option>
+                              </select>
+                              <div id="ubuplayer-buffer-group" class="button-group watch-segmented" role="group" aria-label="Buffer size">
+                                <button type="button" class="group-button" data-value="auto" aria-pressed="true">Auto</button>
+                                <button type="button" class="group-button" data-value="large" aria-pressed="false">Large</button>
+                                <button type="button" class="group-button" data-value="max" aria-pressed="false">Max</button>
+                              </div>
+                            </div>
+                          </div>
+                        </details>
+                      </div>
+                      <div class="personal-sync settings-field">
+                        <label for="sync-correction">Sync correction</label>
+                        <select id="sync-correction">
+                          <option value="speed">Speed adjustments</option>
+                          <option value="jumps">Occasional jumps</option>
+                        </select>
+                      </div>
+                    </section>
+                    <section class="settings-panel settings-group">
+                      <h3>Audio</h3>
+                      <div class="settings-field">
+                        <label for="audio-track">Audio track</label>
+                        <select id="audio-track"></select>
+                        <p id="audio-track-name" class="hint" hidden></p>
+                      </div>
+                      <div class="settings-field">
+                        <label for="audio-mode">Audio mode</label>
+                        <select id="audio-mode" hidden>
+                          <option value="normal" data-caption="Original dynamic range">Normal</option>
+                          <option value="dialogue" data-caption="Boosts speech clarity">Dialogue</option>
+                          <option value="night" data-caption="Levels peaks for quiet listening">Night</option>
+                        </select>
+                        <div id="audio-mode-group" class="button-group watch-segmented" role="group" aria-label="Audio mode">
+                          <button type="button" class="group-button" data-value="normal" aria-pressed="true">Normal</button>
+                          <button type="button" class="group-button" data-value="dialogue" aria-pressed="false">Dialogue</button>
+                          <button type="button" class="group-button" data-value="night" aria-pressed="false">Night</button>
+                        </div>
+                        <p id="audio-mode-hint" class="hint">Original mix.</p>
+                      </div>
+                      <div class="settings-field">
+                        <label for="audio-output">Speakers</label>
+                        <select id="audio-output" hidden>
+                          <option value="auto">Auto</option>
+                          <option value="stereo">Stereo</option>
+                        </select>
+                        <div id="audio-output-group" class="button-group watch-segmented" role="group" aria-label="Speakers">
+                          <button type="button" class="group-button" data-value="auto" aria-pressed="true">Auto</button>
+                          <button type="button" class="group-button" data-value="stereo" aria-pressed="false">Stereo</button>
+                        </div>
+                      </div>
+                    </section>
+                    <section class="settings-panel settings-group player-source">
+                      <h3>Playback source</h3>
+                      <div class="settings-field" id="ubuplayer-settings">
+                        <label class="watch-switch-label">
+                          <input id="ubuplayer-enabled" type="checkbox" role="switch" class="watch-switch" aria-label="Use UbuPlayer" checked />
+                          Use UbuPlayer
+                        </label>
+                        <p id="ubuplayer-hint" class="hint">Adds format support and enables local files.</p>
+                      </div>
+                      <div class="settings-field" id="playback-source-field">
+                        <input id="local-file-input" type="file" accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*,audio/*" hidden />
+                        <div class="playback-source-actions">
+                          <button id="local-file-choose" type="button" class="quiet">Choose local file…</button>
+                          <button id="local-file-clear" type="button" class="quiet" hidden>Use room stream</button>
+                        </div>
+                        <p id="local-file-status" class="hint" role="status">Streaming from Plex.</p>
+                      </div>
+                    </section>
+                  </div>
+
+                  <div class="player-settings-grid" id="player-page-subtitles" hidden>
+                    <section class="settings-panel settings-group">
+                      <h3>Track and timing</h3>
+                      <div class="settings-field">
+                        <label for="subtitle-track">Subtitle track</label>
+                        <select id="subtitle-track"></select>
+                        <input id="local-subtitle-input" type="file" accept=".srt,.vtt,.ass,.ssa,.sup" hidden />
+                        <div class="playback-source-actions">
+                          <button id="local-subtitle-choose" type="button" class="quiet">Load subtitle file…</button>
+                          <button id="local-subtitle-clear" type="button" class="quiet" hidden>Clear subtitle file</button>
+                        </div>
+                      </div>
+                      <div class="settings-field">
+                        <label for="subtitle-mode">Rendering</label>
+                        <select id="subtitle-mode">
+                          <option value="auto">Automatic</option>
+                          <option value="burn">Burn-in</option>
+                        </select>
+                      </div>
+                      <div class="settings-field">
+                        <label for="subtitle-offset">Subtitle delay (seconds)</label>
+                        <div class="subtitle-offset-row">
+                          <button id="subtitle-offset-back" class="quiet subtitle-offset-nudge" type="button">−0.5 s</button>
+                          <input id="subtitle-offset" class="subtitle-offset" type="number" min="-30" max="30" step="0.1" value="0" />
+                          <button id="subtitle-offset-forward" class="quiet subtitle-offset-nudge" type="button">+0.5 s</button>
+                          <button id="subtitle-offset-reset" class="quiet subtitle-offset-reset" type="button">Reset</button>
+                        </div>
+                        <p id="subtitle-delay-hint" class="hint">Select subtitles to adjust their timing.</p>
+                      </div>
+                      <p id="track-status" role="status" class="track-status hint"></p>
+                    </section>
+                    <section class="settings-panel settings-group">
+                      <h3>Appearance</h3>
+                      <div id="subtitle-preview" class="subtitle-preview" data-subtitle-bg="shadow" data-subtitle-size="medium" aria-hidden="true">
+                        <span class="subtitle-preview-cue"><span>Sample subtitle text</span></span>
+                      </div>
+                      <div class="settings-field">
+                        <label for="subtitle-color-preset">Text color</label>
+                        <div class="subtitle-color-row">
+                          <select id="subtitle-color-preset" aria-label="Subtitle text color preset">
+                            <option value="#ffffff">White</option>
+                            <option value="#ffe600">Yellow</option>
+                            <option value="#38bdf8">Cyan</option>
+                            <option value="#4ade80">Green</option>
+                            <option value="custom">Custom…</option>
+                          </select>
+                          <div class="subtitle-color-custom">
+                            <input id="subtitle-color-hex" class="subtitle-color-hex hex-input" type="text" maxlength="7" value="#ffffff" placeholder="#ffffff" aria-label="Subtitle hex color" spellcheck="false" autocomplete="off" />
+                            <input id="subtitle-color-picker" class="subtitle-color-picker color-swatch-input" type="color" value="#ffffff" title="Pick color" aria-label="Pick color" />
+                          </div>
+                        </div>
+                      </div>
+                      <div class="settings-field">
+                        <label for="subtitle-size">Text size</label>
+                        <select id="subtitle-size" hidden>
+                          <option value="small">Small</option>
+                          <option value="medium">Medium</option>
+                          <option value="large">Large</option>
+                        </select>
+                        <div id="subtitle-size-group" class="button-group watch-segmented" role="group" aria-label="Text size">
+                          <button type="button" class="group-button" data-value="small" aria-pressed="false">Small</button>
+                          <button type="button" class="group-button" data-value="medium" aria-pressed="true">Medium</button>
+                          <button type="button" class="group-button" data-value="large" aria-pressed="false">Large</button>
+                        </div>
+                      </div>
+                      <div class="settings-field">
+                        <label for="subtitle-position">Text position</label>
+                        <select id="subtitle-position" hidden>
+                          <option value="video">On video</option>
+                          <option value="player">On player</option>
+                        </select>
+                        <div id="subtitle-position-group" class="button-group watch-segmented" role="group" aria-label="Text position">
+                          <button type="button" class="group-button" data-value="video" aria-pressed="true">On video</button>
+                          <button type="button" class="group-button" data-value="player" aria-pressed="false">On player</button>
+                        </div>
+                      </div>
+                      <div class="settings-field">
+                        <label for="subtitle-bg">Background style</label>
+                        <select id="subtitle-bg" hidden>
+                          <option value="shadow">Shadow</option>
+                          <option value="background">Background</option>
+                          <option value="off">Off</option>
+                        </select>
+                        <div id="subtitle-bg-group" class="button-group watch-segmented" role="group" aria-label="Background style">
+                          <button type="button" class="group-button" data-value="shadow" aria-pressed="true">Shadow</button>
+                          <button type="button" class="group-button" data-value="background" aria-pressed="false">Background</button>
+                          <button type="button" class="group-button" data-value="off" aria-pressed="false">Off</button>
+                        </div>
+                      </div>
+                      <div class="settings-field">
+                        <label for="subtitle-brightness">Subtitle brightness</label>
+                        <div class="subtitle-slider-row">
+                          <input id="subtitle-brightness" type="range" min="20" max="100" step="5" value="100" aria-label="Subtitle brightness" />
+                          <span id="subtitle-brightness-value" class="subtitle-brightness-value slider-value">100%</span>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+
+                  <div class="player-settings-grid" id="player-page-media" hidden>
+                    <section class="settings-group settings-panel player-media-information">
+                      <h3>Source</h3>
+                      <p id="media-information" class="hint"></p>
+                      <p id="delivery-information" class="hint"></p>
+                    </section>
+                  </div>
+                </div>
+              </dialog>
+            </div>
+          </section>
+
+          <nav id="section-tabs" class="section-tabs" role="tablist" aria-label="Room sections">
+            <button id="section-tab-room" type="button" role="tab" aria-controls="options-panel" data-section="room" aria-selected="false" tabindex="-1"></button>
+            <button id="section-tab-queue" type="button" role="tab" aria-controls="queue-panel" data-section="queue" aria-selected="false" tabindex="-1"></button>
+            <button id="section-tab-media" type="button" role="tab" aria-controls="library-panel" data-section="media" aria-selected="true" tabindex="0"></button>
+          </nav>
+
+          <section id="library-panel" class="library-panel below-video card" aria-labelledby="library-heading">
+            <header class="library-header watch-panel-header" id="library-header" aria-label="Media controls">
+              <div class="library-header-left" id="library-header-left">
+                <h2 id="library-heading" class="library-heading watch-panel-heading">
+                  <span id="media-symbol" class="watch-panel-symbol" aria-hidden="true"></span>
+                  <span class="watch-panel-title">Media</span>
+                </h2>
+              </div>
+              <div class="library-header-right" id="library-header-right">
+                <div class="library-top">
+                  <button id="library-top" class="library-top-button quiet watch-control watch-control-responsive" type="button" aria-label="Back to top" title="Back to top"></button>
+                </div>
+              </div>
+            </header>
+            <div id="library-content" class="library-content"></div>
+          </section>
+        </section>
+
+        <div class="room-column below-video" id="room-column">
+          <section id="options-panel" class="options-panel below-video card section-tab-inactive" aria-labelledby="options-title">
+            <header class="watch-panel-header" aria-label="Room controls">
+              <h2 class="watch-panel-heading">
+                <span id="room-symbol" class="watch-panel-symbol" aria-hidden="true"></span>
+                <span id="options-title" class="options-title watch-panel-title">Room</span>
+              </h2>
+              <span id="room-people-open" class="room-viewer-count"></span>
+              <div class="room-header-actions watch-control-group watch-header-actions">
+                <button id="room-copy" class="icon-button" type="button" aria-label="Copy invite link" title="Copy invite link"></button>
+                <button id="room-share" class="quiet watch-control" type="button" aria-label="Share room" title="Share room"></button>
+              </div>
+            </header>
+            <div id="options-content" class="options-content">
+              <div class="room-content-columns">
+                <section class="room-participant-column" aria-label="Viewers">
+                  <div class="room-panel-roster-frame room-roster-frame">
+                    <div id="room-participants" class="room-participants room-roster" tabindex="0" aria-label="Viewers"></div>
+                  </div>
+                </section>
+              </div>
+              <div class="current-room-bar below-video room-bar watch-control-group" id="room-bar">
+                <label id="all-hosts-row" class="watch-switch-label wn-all-hosts" hidden>
+                  <input id="all-hosts-switch" type="checkbox" role="switch" class="watch-switch" checked />
+                  <span>Everyone can control</span>
+                </label>
+                <button id="close-room" class="quiet watch-control watch-control-responsive" type="button" aria-label="Leave room" title="Leave room"></button>
+              </div>
+            </div>
+          </section>
+
+          <section id="queue-panel" class="queue-panel below-video card section-tab-inactive" aria-label="Queue">
+            <div id="queue-content" class="queue-content queue-is-empty queue-no-current queue-no-entries">
+              <header class="queue-header watch-panel-header" aria-label="Queue controls">
+                <h2 class="queue-heading watch-panel-heading">
+                  <span id="queue-symbol" class="watch-panel-symbol" aria-hidden="true"></span>
+                  <span id="queue-title" class="watch-panel-title">Queue</span>
+                </h2>
+                <span id="queue-up-next" class="queue-up-next" hidden></span>
+              </header>
+              <div id="queue-body" class="queue-body"></div>
+            </div>
+          </section>
         </div>
-        <div id="tab-queue" class="tab-pane"></div>
-        <div id="tab-library" class="tab-pane" hidden>
-          <div class="lib-controls">
-            <select id="server-select" hidden aria-label="Plex server"></select>
-            <select id="section-select" aria-label="Library section"></select>
-            <input id="search-input" type="search" placeholder="Search library…" />
+      </section>
+
+      <dialog id="room-share-dialog" class="watch-dialog dialog-small" aria-labelledby="room-share-title">
+        <header>
+          <h2 id="room-share-title">Share room</h2>
+          <button id="room-share-dismiss" class="icon-button" type="button" aria-label="Close" title="Close" autofocus></button>
+        </header>
+        <div id="room-share-main">
+          <div id="room-share-invite">
+            <label for="room-share-url-input" class="room-share-label">Invite link</label>
+            <div class="room-share-link-group">
+              <div class="room-share-link-dock">
+                <input
+                  id="room-share-url-input"
+                  class="room-share-url-input"
+                  type="text"
+                  readonly
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="Invite link"
+                  title="Click to copy invite link"
+                /><button
+                  id="room-share-copy"
+                  class="quiet room-share-dock-btn"
+                  type="button"
+                  aria-label="Copy invite link"
+                  title="Copy invite link"
+                ></button>
+              </div>
+              <button
+                id="room-share-personal"
+                class="icon-button"
+                type="button"
+                aria-label="Share invite…"
+                title="Share invite…"
+                hidden
+              ></button>
+            </div>
+            <p id="room-share-hint" class="hint room-share-hint"></p>
+            <details id="room-share-qr" class="room-share-qr" hidden>
+              <summary>Show QR code</summary>
+              <img alt="QR code for this room invite" />
+            </details>
           </div>
-          <div id="lib-crumb" class="lib-crumb" hidden></div>
-          <div id="lib-list" class="lib-list"></div>
+          <section id="room-share-publication" hidden>
+            <div class="room-share-heading-row">
+              <h3 id="room-share-destination">Publish to</h3>
+              <span id="room-share-channel-badge" class="room-share-channel-pill" hidden></span>
+              <select id="room-share-channel-select" class="room-share-channel-select" hidden></select>
+            </div>
+            <div class="room-share-preview">
+              <strong id="room-share-preview-name"></strong>
+              <p id="room-share-preview-title"></p>
+              <div class="room-share-preview-status-row">
+                <span id="room-share-preview-dot" class="room-share-status-dot"></span>
+                <span id="room-share-preview-status" class="hint"></span>
+              </div>
+            </div>
+            <p id="room-share-publication-status" class="hint" role="status"></p>
+            <div id="room-share-published-actions" class="dialog-actions room-share-published-row" hidden>
+              <button id="room-share-view" class="quiet" type="button">View post</button>
+              <button id="room-share-remove" class="danger-button" type="button">Remove post</button>
+            </div>
+            <div id="room-share-actions-row" class="dialog-actions room-share-action-row">
+              <button id="room-share-publish" class="primary" type="button">Publish now</button>
+            </div>
+          </section>
         </div>
-        <div id="tab-viewers" class="tab-pane" hidden></div>
-      </aside>
-    </section>
+        <p id="room-share-error" class="room-share-error" role="alert"></p>
+      </dialog>
+    </main>
 
     <script type="module" src="/app.js"></script>
   </body>

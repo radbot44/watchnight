@@ -22,7 +22,7 @@ function getIdentity() {
   return { viewerSecret, viewerId };
 }
 
-export function createRoomClient({ roomId, displayName, watchPlayer, onState, onMediaChange, onAutoplayBlocked, onError, onConnection }) {
+export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorrectionMode, onState, onMediaChange, onAutoplayBlocked, onError, onConnection }) {
   const { viewerSecret, viewerId } = getIdentity();
   const clock = Timing.clock();
   const presentation = Timing.presentation();
@@ -104,7 +104,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, onState, on
       playerWaiting,
       autoplayBlocked,
       readyVersion,
-      syncCorrectionMode: 'speed',
+      syncCorrectionMode: getSyncCorrectionMode?.() || 'speed',
     }),
     mediaReady: () => Boolean(state?.media && mediaLoadedVersion === state.mediaVersion && !playbackError),
     expected: expectedPosition,

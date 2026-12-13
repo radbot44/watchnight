@@ -99,23 +99,24 @@ export async function discoverServers(accountToken) {
   return probed.filter(Boolean);
 }
 
-export async function plexJson(server, path) {
+export async function plexJson(server, path, signal) {
   const sep = path.includes('?') ? '&' : '?';
   const url = `${server.conn.uri}${path}${sep}X-Plex-Token=${encodeURIComponent(server.accessToken)}`;
+  const signals = [AbortSignal.timeout(12_000), signal].filter(Boolean);
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
     mode: 'cors',
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
-    signal: AbortSignal.timeout(12_000),
+    signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
   });
   if (!res.ok) throw new Error(`Plex ${res.status}`);
   return res.json();
 }
 
-export function thumbUrl(server, thumb) {
+export function thumbUrl(server, thumb, width = 200, height = 300) {
   if (!server || !thumb) return '';
-  return `${server.conn.uri}/photo/:/transcode?width=200&height=300&minSize=1&url=${encodeURIComponent(thumb)}&X-Plex-Token=${encodeURIComponent(server.accessToken)}`;
+  return `${server.conn.uri}/photo/:/transcode?width=${width}&height=${height}&minSize=1&url=${encodeURIComponent(thumb)}&X-Plex-Token=${encodeURIComponent(server.accessToken)}`;
 }
 
 export async function getSections(server) {
@@ -174,6 +175,9 @@ export function buildMediaDescriptor(server, meta, addedBy) {
   const subtitle = meta.type === 'episode'
     ? `${meta.grandparentTitle || ''} · S${String(meta.parentIndex || 0).padStart(2, '0')}E${String(meta.index || 0).padStart(2, '0')}`.replace(/^ · /, '')
     : meta.year ? String(meta.year) : '';
+  const thumb = meta.type === 'episode'
+    ? (meta.grandparentThumb || meta.parentThumb || meta.thumb || '')
+    : (meta.thumb || meta.parentThumb || meta.grandparentThumb || '');
   return {
     guid: meta.guid || '',
     extraGuids: (meta.Guid || []).map(g => g.id).filter(Boolean),
@@ -189,6 +193,8 @@ export function buildMediaDescriptor(server, meta, addedBy) {
     bitrateKbps: Number(media.bitrate) || 0,
     title: meta.title || 'Untitled',
     subtitle,
+    type: meta.type || '',
+    thumb,
     year: Number(meta.year) || undefined,
     durationMs: Number(meta.duration || media.duration) || 0,
     audioTracks,
@@ -235,4 +241,215 @@ export async function resolveMediaForViewer(servers, descriptor) {
     }
   }
   return null;
+}
+
+const SORT_MAP = {
+  title: 'titleSort',
+  added: 'addedAt',
+  year: 'year',
+  runtime: 'duration',
+  random: 'random',
+};
+
+export function createPlexLibraryAdapter(getServers) {
+  const artCache = new Map();
+  const findServer = id => {
+    const list = getServers();
+    return (id && list.find(s => s.machineId === id)) || list.find(s => s.owned) || list[0] || null;
+  };
+  const cacheArt = (serverId, id, paths) => {
+    const k = `${serverId}:${id}`;
+    artCache.delete(k);
+    artCache.set(k, paths);
+    while (artCache.size > 1200) artCache.delete(artCache.keys().next().value);
+  };
+  const mapItem = (server, x, extra = {}) => {
+    const id = String(x.ratingKey);
+    const poster = x.type === 'episode' ? x.grandparentThumb || x.parentThumb || x.thumb : x.thumb;
+    const landscape = x.thumb || x.art;
+    const backdrop = x.art || x.grandparentArt;
+    const logo = ['movie', 'show'].includes(x.type)
+      ? (Array.isArray(x.Image) ? x.Image.find(i => i?.type === 'clearLogo')?.url : undefined)
+      : undefined;
+    cacheArt(server.machineId, id, { poster, landscape, backdrop, logo });
+    const durSec = Number(x.duration || 0) / 1000;
+    const viewOffsetSec = Number(x.viewOffset || 0) > 0 ? Math.round(Number(x.viewOffset) / 1000) : undefined;
+    const hasProgress = viewOffsetSec && viewOffsetSec >= 10 && (!durSec || viewOffsetSec <= durSec * 0.92);
+    const year = x.year || Number(x.originallyAvailableAt?.slice(0, 4)) || undefined;
+    const subtitle = x.type === 'episode'
+      ? [
+          x.grandparentTitle,
+          Number.isInteger(x.parentIndex) ? `Season ${x.parentIndex}` : x.parentTitle,
+          Number.isInteger(x.index) ? `Episode ${x.index}` : '',
+          year,
+        ].filter(Boolean).join(' · ')
+      : [year, x.editionTitle].filter(Boolean).join(' · ');
+    const media = x.Media?.[0];
+    const part = media?.Part?.[0];
+    const detail = extra.detail ? {
+      summary: String(x.summary || '').slice(0, 1000),
+      tagline: x.tagline || undefined,
+      studio: x.studio || undefined,
+      directors: (x.Director || []).map(d => d.tag).filter(Boolean).slice(0, 6),
+      writers: (x.Writer || []).map(w => w.tag).filter(Boolean).slice(0, 6),
+      cast: (x.Role || []).map(r => r.tag).filter(Boolean).slice(0, 10),
+      resolution: media?.videoResolution ? (String(media.videoResolution).match(/^\d+$/) ? `${media.videoResolution}p` : String(media.videoResolution).toUpperCase()) : undefined,
+      videoCodec: media?.videoCodec?.toUpperCase() || undefined,
+      audioCodec: media?.audioCodec?.toUpperCase() || undefined,
+      channels: Number(media?.audioChannels) || undefined,
+      container: media?.container || part?.container || undefined,
+    } : {};
+    return {
+      id,
+      type: x.type,
+      title: String(x.title || 'Untitled').slice(0, 200),
+      subtitle,
+      duration: durSec,
+      year,
+      edition: x.editionTitle || undefined,
+      sortTitle: x.titleSort || undefined,
+      contentRating: x.contentRating || undefined,
+      addedAt: Number(x.addedAt || 0),
+      genres: (x.Genre || []).map(g => g.tag).filter(Boolean).slice(0, 12),
+      count: Number(x.childCount || 0),
+      episodeCount: Number(x.leafCount || 0),
+      index: x.index,
+      seasonIndex: x.parentIndex,
+      showTitle: x.grandparentTitle || undefined,
+      parentTitle: x.parentTitle || undefined,
+      parentId: x.parentRatingKey ? String(x.parentRatingKey) : undefined,
+      showId: x.grandparentRatingKey ? String(x.grandparentRatingKey) : undefined,
+      section: x.librarySectionID != null ? String(x.librarySectionID) : extra.section,
+      sectionTitle: x.librarySectionTitle || undefined,
+      serverId: server.machineId,
+      serverName: server.name,
+      hasPoster: Boolean(poster),
+      hasLandscape: Boolean(landscape),
+      hasBackdrop: Boolean(backdrop),
+      hasLogo: Boolean(logo),
+      ...(['movie', 'episode'].includes(x.type) ? { available: true, summary: String(x.summary || '').slice(0, 500) } : {}),
+      ...(hasProgress ? { viewOffset: viewOffsetSec } : {}),
+      ...detail,
+    };
+  };
+
+  async function request(action, params = {}, signal) {
+    const servers = getServers();
+    if (!servers.length) return { items: [], genres: [], years: [], continueWatching: [], recentlyAdded: [], progress: { history: [] }, roomItems: [] };
+
+    if (action === 'library.room') return { progress: { history: [] }, roomItems: [] };
+    if (action === 'library.availability') {
+      const ids = String(params.items || '').split(',').filter(Boolean);
+      return { items: ids.map(id => ({ id, available: true })) };
+    }
+    if (action === 'library.shelves') {
+      const server = findServer(params.server);
+      if (!server) return { continueWatching: [], recentlyAdded: [] };
+      const [onDeck, recent] = await Promise.all([
+        plexJson(server, '/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=20', signal).catch(() => null),
+        plexJson(server, '/library/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=24', signal).catch(() => null),
+      ]);
+      const okType = x => ['movie', 'episode', 'show', 'season'].includes(x?.type) && x.ratingKey;
+      return {
+        continueWatching: (onDeck?.MediaContainer?.Metadata || []).filter(okType).map(x => mapItem(server, x)),
+        recentlyAdded: (recent?.MediaContainer?.Metadata || []).filter(okType).map(x => mapItem(server, x)),
+      };
+    }
+    if (action === 'library.filters') {
+      const server = findServer(params.server);
+      if (!server || !params.section) return { genres: [], years: [] };
+      const [gData, yData] = await Promise.all([
+        plexJson(server, `/library/sections/${encodeURIComponent(params.section)}/genre`, signal).catch(() => null),
+        plexJson(server, `/library/sections/${encodeURIComponent(params.section)}/year`, signal).catch(() => null),
+      ]);
+      const mapDir = d => ({ id: String(d.key), title: String(d.title) });
+      return {
+        genres: (gData?.MediaContainer?.Directory || []).map(mapDir),
+        years: (yData?.MediaContainer?.Directory || []).map(mapDir).sort((a, b) => Number(b.title) - Number(a.title)),
+      };
+    }
+    if (action === 'library.item') {
+      const server = findServer(params.server);
+      if (!server || !params.item) throw new Error('Item not found.');
+      const data = await plexJson(server, `/library/metadata/${encodeURIComponent(String(params.item).split(':')[0])}?includeRelated=0`, signal);
+      const meta = data.MediaContainer?.Metadata?.[0];
+      if (!meta) throw new Error('Item not found.');
+      return { item: mapItem(server, meta, { detail: true }) };
+    }
+    if (action === 'library.browse') {
+      if (!params.section && !params.parent) {
+        const all = await Promise.all(servers.map(async s => {
+          const secs = await getSections(s).catch(() => []);
+          return secs.map(d => ({
+            id: String(d.key),
+            type: 'section',
+            title: String(d.title || 'Library'),
+            sectionType: d.type,
+            serverId: s.machineId,
+            serverName: s.name,
+            source: 'plex',
+          }));
+        }));
+        return { items: all.flat() };
+      }
+      const server = findServer(params.server);
+      if (!server) return { items: [], total: 0, nextOffset: null };
+      const offset = Math.max(0, Number(params.offset) || 0);
+      const limit = Math.min(100, Math.max(20, Number(params.limit) || 60));
+      if (params.parent) {
+        const pId = encodeURIComponent(String(params.parent).split(':')[0]);
+        const isCol = params.parentType === 'collection';
+        const path = isCol
+          ? `/library/collections/${pId}/children?X-Plex-Container-Start=${offset}&X-Plex-Container-Size=${limit}`
+          : `/library/metadata/${pId}/children?X-Plex-Container-Start=${offset}&X-Plex-Container-Size=${limit}`;
+        const data = await plexJson(server, path, signal);
+        const list = (data.MediaContainer?.Metadata || []).filter(x => x.ratingKey);
+        const total = Number(data.MediaContainer?.totalSize ?? list.length);
+        return {
+          items: list.map(x => mapItem(server, x, { section: params.section })),
+          total,
+          nextOffset: offset + list.length < total ? offset + list.length : null,
+        };
+      }
+      const q = new URLSearchParams({
+        'X-Plex-Container-Start': String(offset),
+        'X-Plex-Container-Size': String(limit),
+      });
+      if (params.q) q.set('title', String(params.q).trim());
+      if (params.genre) q.set('genre', String(params.genre));
+      if (params.year) q.set('year', String(params.year));
+      const sortKey = SORT_MAP[params.sort];
+      if (sortKey) q.set('sort', sortKey === 'random' ? 'random' : `${sortKey}:${params.order === 'desc' ? 'desc' : 'asc'}`);
+      const sub = params.tab === 'collections' ? 'collections' : 'all';
+      const data = await plexJson(server, `/library/sections/${encodeURIComponent(params.section)}/${sub}?${q}`, signal);
+      const list = (data.MediaContainer?.Metadata || []).filter(x => x.ratingKey);
+      const total = Number(data.MediaContainer?.totalSize ?? list.length);
+      return {
+        items: list.map(x => mapItem(server, x, { section: params.section })),
+        total,
+        nextOffset: offset + list.length < total ? offset + list.length : null,
+      };
+    }
+    return { items: [] };
+  }
+
+  async function artwork(url, signal) {
+    const parsed = new URL(url, location.origin);
+    const serverId = parsed.searchParams.get('server') || '';
+    const itemId = parsed.searchParams.get('item') || '';
+    const kind = parsed.searchParams.get('kind') || 'poster';
+    const server = findServer(serverId);
+    const entry = artCache.get(`${server?.machineId}:${itemId}`);
+    const path = entry?.[kind];
+    if (!server || !path) throw new Error('No art');
+    const dims = kind === 'backdrop' ? [1280, 720] : kind === 'landscape' ? [480, 270] : kind === 'logo' ? [600, 240] : [300, 450];
+    const fullUrl = kind === 'logo' && /^https?:\/\//i.test(path)
+      ? path
+      : `${server.conn.uri}/photo/:/transcode?width=${dims[0]}&height=${dims[1]}&minSize=1&url=${encodeURIComponent(path)}&X-Plex-Token=${encodeURIComponent(server.accessToken)}`;
+    const res = await fetch(fullUrl, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal });
+    if (!res.ok) throw new Error(`Art ${res.status}`);
+    return res.blob();
+  }
+
+  return { request, artwork, findServer };
 }

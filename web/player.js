@@ -1,17 +1,18 @@
 import { HttpRangeReader, UbuPlayer, warmUbuPlayerGpu } from '/ubuplayer.js';
 import { createMediaSurface } from '/media-surface.js';
-import { subtitleRenderers } from '/subtitle-renderers.js';
 import { getClientId } from './plex.js';
 
 export const QUALITIES = [
-  { id: 'original', label: 'Original' },
-  { id: '1080p', label: '1080p (8 Mbps)', bitrate: 8000, resolution: '1920x1080' },
-  { id: '720p', label: '720p (4 Mbps)', bitrate: 4000, resolution: '1280x720' },
-  { id: '480p', label: '480p (1.5 Mbps)', bitrate: 1500, resolution: '854x480' },
+  { id: 'direct', label: 'Original' },
+  { id: '1080p20', label: '1080p · 20 Mbps', bitrate: 20000, resolution: '1920x1080' },
+  { id: '1080p12', label: '1080p · 12 Mbps', bitrate: 12000, resolution: '1920x1080' },
+  { id: '1080p8', label: '1080p · 8 Mbps', bitrate: 8000, resolution: '1920x1080' },
+  { id: '720p4', label: '720p · 4 Mbps', bitrate: 4000, resolution: '1280x720' },
+  { id: '720p2', label: '720p · 2 Mbps', bitrate: 2000, resolution: '1280x720' },
 ];
 
 const IS_MOBILE = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
-const SUPPORTS_WEBCODECS =
+export const SUPPORTS_WEBCODECS =
   typeof VideoDecoder === 'function' &&
   typeof AudioDecoder === 'function' &&
   typeof OffscreenCanvas === 'function';
@@ -40,14 +41,20 @@ async function loadHls() {
   return hlsModulePromise;
 }
 
-export function defaultQualityFor(conn) {
-  if (conn?.relay) return '480p';
-  if (IS_MOBILE || !SUPPORTS_WEBCODECS) return '720p';
-  return 'original';
+export function defaultQualityFor(conn, useUbuPlayer = true) {
+  if (conn?.relay) return '720p2';
+  if (IS_MOBILE || !SUPPORTS_WEBCODECS || !useUbuPlayer) return '720p4';
+  return 'direct';
+}
+
+function wantHdrTarget(mode) {
+  if (mode === 'hdr') return true;
+  if (mode === 'sdr') return false;
+  return Boolean(globalThis.matchMedia?.('(dynamic-range: high)')?.matches);
 }
 
 function buildPlexHlsUrl({ server, ratingKey, quality, audioId, subtitleId, session }) {
-  const q = QUALITIES.find(x => x.id === quality) || QUALITIES[2];
+  const q = QUALITIES.find(x => x.id === quality && x.bitrate) || QUALITIES[4];
   const burn = Boolean(subtitleId);
   const params = new URLSearchParams({
     path: `/library/metadata/${ratingKey}`,
@@ -80,133 +87,174 @@ function buildPlexHlsUrl({ server, ratingKey, quality, audioId, subtitleId, sess
   return `${server.conn.uri}/video/:/transcode/universal/start.m3u8?${params}`;
 }
 
-export function createWatchPlayer({ video, stage, cueBox, onTracks, onError, onReady, onEnded }) {
+function normalizeTracks(list, kind) {
+  return (list || []).map((t, idx) => ({
+    id: String(t.id),
+    index: t.index ?? idx,
+    codec: t.codec || '',
+    language: t.lang || t.language || '',
+    languageName: t.languageName || t.lang || t.language || '',
+    title: t.title || '',
+    channels: Number(t.channels) || (kind === 'audio' ? 2 : undefined),
+    selected: Boolean(t.selected),
+    forced: Boolean(t.forced),
+    available: t.available !== false,
+  }));
+}
+
+export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTracks, onError, onReady, onEnded }) {
   const surface = createMediaSurface({ video, stage });
   let hls = null;
-  let subController = null;
-  let subAbort = null;
-  let activeCues = [];
   let current = null;
-  let quality = 'original';
+  let localFile = null;
+  let quality = 'direct';
   let audioId = null;
   let subtitleId = null;
+  let subtitleMode = 'auto';
+  let mode = 'idle';
   let volume = 1;
   let muted = false;
   let loadGen = 0;
+  let embeddedCueKey = '';
+  let lastMeta = null;
 
   if (SUPPORTS_WEBCODECS) warmUbuPlayerGpu();
 
-  function clearSubtitles() {
-    subAbort?.abort();
-    subAbort = null;
-    subController?.destroy?.();
-    subController = null;
-    activeCues = [];
-    if (cueBox) cueBox.textContent = '';
+  function clearEmbeddedSubtitles() {
+    embeddedCueKey = '';
+    getCaptions?.()?.setLocalSubtitle?.(null);
   }
-
-  function renderTextCues() {
-    if (!cueBox || !activeCues.length) {
-      if (cueBox) cueBox.textContent = '';
-      return;
-    }
-    const t = surface.currentTime();
-    const lines = activeCues.filter(c => t >= c.start && t <= c.end).map(c => c.text).filter(Boolean);
-    cueBox.textContent = lines.join('\n');
-  }
-  surface.addEventListener('timeupdate', renderTextCues);
-  surface.addEventListener('seeked', renderTextCues);
 
   function stop() {
     loadGen++;
-    clearSubtitles();
+    clearEmbeddedSubtitles();
     if (hls) { try { hls.destroy(); } catch {} hls = null; }
     surface.detachUbuPlayer();
     video.pause();
     video.removeAttribute('src');
     video.load();
+    mode = 'idle';
   }
 
-  async function initEmbeddedSubtitle(msg, gen) {
-    clearSubtitles();
-    if (gen !== loadGen || !msg?.format || !subtitleRenderers.supported()) return;
-    if (!['ass', 'pgs', 'vobsub'].includes(msg.format)) return;
-    subAbort = new AbortController();
-    try {
-      subController = await subtitleRenderers.create(
-        surface,
-        msg.format,
-        {
+  function buildUbuOptions(gen, opts, resolved) {
+    const prefs = getPrefs?.() || {};
+    const captions = getCaptions?.();
+    return {
+      duration: localFile ? undefined : (Number(resolved?.meta?.duration) || 0) / 1000,
+      volume,
+      muted,
+      audioId,
+      subtitleId,
+      serverAudioIds: resolved?.audioTracks?.map(t => t.id) || [],
+      targetHdr: wantHdrTarget(prefs.hdrMode),
+      peakDetect: (prefs.tonemap || 'dynamic') !== 'static',
+      debandMode: prefs.deband || 'auto',
+      scalingMode: prefs.scaling || (IS_MOBILE ? 'standard' : 'high'),
+      bufferPreset: prefs.bufferPreset || 'auto',
+      audioMode: prefs.audioMode || 'normal',
+      audioOutput: prefs.audioOutput || 'auto',
+      ...(IS_MOBILE ? { deviceMemory: 4 } : {}),
+      onMetadata: meta => {
+        if (gen !== loadGen) return;
+        lastMeta = meta;
+        onTracks?.({
+          quality,
+          format: localFile ? 'local' : 'ubuplayer',
+          audioTracks: normalizeTracks(meta.audioTracks?.length ? meta.audioTracks : resolved?.audioTracks, 'audio'),
+          subtitleTracks: normalizeTracks(meta.subtitleTracks?.length ? meta.subtitleTracks : resolved?.subtitleTracks, 'subtitle'),
+          selectedAudioId: ubuSelectedAudio(meta),
+          selectedSubtitleId: subtitleId,
+          meta,
+        });
+      },
+      onSubtitleInit: msg => {
+        if (gen !== loadGen || !msg?.format) return;
+        if (!['ass', 'pgs', 'vobsub'].includes(msg.format)) return;
+        embeddedCueKey = `emb:${gen}:${subtitleId}:${msg.format}`;
+        void captions?.setLocalSubtitle?.({
+          key: embeddedCueKey,
+          format: msg.format,
           data: msg.header ? new TextEncoder().encode(msg.header) : undefined,
-          index: msg.index ? new TextEncoder().encode(msg.index) : undefined,
           fonts: msg.fonts || [],
           pushStream: true,
-        },
-        0,
-        subAbort.signal,
-      );
-    } catch {}
+        });
+      },
+      onSubtitleReset: () => {
+        if (gen !== loadGen) return;
+        if (embeddedCueKey.startsWith('cues:')) {
+          captions?.clearCues?.();
+        } else {
+          captions?.resetLocalRenderer?.();
+        }
+      },
+      onSubtitleCues: cues => {
+        if (gen !== loadGen) return;
+        const key = `cues:${gen}:${subtitleId}`;
+        if (embeddedCueKey !== key) {
+          embeddedCueKey = key;
+          void captions?.setLocalSubtitle?.({ key, format: 'cues', cues: cues || [] });
+        } else {
+          captions?.appendLocalCues?.(cues || []);
+        }
+      },
+      onSubtitleData: (_fmt, bytes) => {
+        if (gen === loadGen) void captions?.appendLocalData?.(bytes);
+      },
+    };
+  }
+
+  function ubuSelectedAudio(meta) {
+    const ubu = surface.ubuplayer();
+    return ubu?.selectedAudioId || audioId || meta?.audioTracks?.[0]?.id || null;
   }
 
   async function open(resolved, opts = {}) {
     stop();
     const gen = loadGen;
     current = resolved;
-    quality = opts.quality || defaultQualityFor(resolved.server.conn);
+    const prefs = getPrefs?.() || {};
+    const useUbu = prefs.useUbuPlayer !== false && SUPPORTS_WEBCODECS;
+    if (opts.localFile !== undefined) localFile = opts.localFile;
+    quality = opts.quality || defaultQualityFor(resolved?.server?.conn, useUbu);
     audioId = opts.audioId ?? null;
     subtitleId = opts.subtitleId ?? null;
+    subtitleMode = opts.subtitleMode || subtitleMode || 'auto';
     const startPos = Math.max(0, Number(opts.startAt) || 0);
+    const useBurn = subtitleMode === 'burn' && Boolean(subtitleId);
 
-    if (quality === 'original' && SUPPORTS_WEBCODECS) {
-      const serverAudioIds = resolved.audioTracks.map(t => t.id);
+    if ((localFile || (quality === 'direct' && useUbu && !useBurn)) && SUPPORTS_WEBCODECS) {
+      mode = localFile ? 'local' : 'ubuplayer';
+      const source = localFile
+        ? localFile
+        : {
+            readerFactory: signal => new DirectPlexRangeReader(resolved.directUrl, {
+              direct: true,
+              fileSize: Number(resolved.part.size) || 0,
+              signal,
+            }),
+          };
       const ubu = surface.attachUbuPlayer(canvas => new UbuPlayer(
         canvas,
-        {
-          readerFactory: signal => new DirectPlexRangeReader(resolved.directUrl, {
-            direct: true,
-            fileSize: Number(resolved.part.size) || 0,
-            signal,
-          }),
-        },
+        source,
         () => opts.getTarget?.() ?? startPos,
-        (message) => {
+        message => {
           if (gen !== loadGen) return;
-          if (quality === 'original') {
-            void open(resolved, { ...opts, quality: '720p', startAt: opts.getTarget?.() ?? startPos });
+          if (!localFile && quality === 'direct' && resolved) {
+            void open(resolved, { ...opts, quality: '720p4', startAt: opts.getTarget?.() ?? startPos });
           } else {
             onError?.(message || 'Playback failed.');
           }
         },
-        {
-          duration: (Number(resolved.meta.duration) || 0) / 1000,
-          volume,
-          muted,
-          audioId,
-          subtitleId,
-          serverAudioIds,
-          ...(IS_MOBILE ? { deviceMemory: 4, scalingMode: 'standard' } : {}),
-          onMetadata: meta => {
-            if (gen !== loadGen) return;
-            onTracks?.({
-              quality,
-              audioTracks: meta.audioTracks?.length ? meta.audioTracks : resolved.audioTracks,
-              subtitleTracks: meta.subtitleTracks?.length ? meta.subtitleTracks : resolved.subtitleTracks,
-              selectedAudioId: ubu.selectedAudioId,
-              selectedSubtitleId: subtitleId,
-            });
-          },
-          onSubtitleInit: msg => { void initEmbeddedSubtitle(msg, gen); },
-          onSubtitleReset: () => { activeCues = []; subController?.reset?.(); renderTextCues(); },
-          onSubtitleCues: cues => { if (gen === loadGen) { activeCues = cues || []; renderTextCues(); } },
-          onSubtitleData: (_fmt, bytes) => { if (gen === loadGen) void subController?.append?.(bytes); },
-        },
+        buildUbuOptions(gen, opts, resolved),
       ));
       ubu.addEventListener('canplay', () => { if (gen === loadGen) onReady?.(); });
       ubu.addEventListener('ended', () => { if (gen === loadGen) onEnded?.(); });
-      return { mode: 'ubuplayer', quality };
+      return { mode, quality };
     }
 
-    if (quality === 'original') quality = '720p';
+    if (!resolved) return { mode: 'idle', quality };
+    if (quality === 'direct') quality = '720p4';
+    mode = 'hls';
     const session = crypto.randomUUID();
     const hlsUrl = buildPlexHlsUrl({
       server: resolved.server,
@@ -220,10 +268,12 @@ export function createWatchPlayer({ video, stage, cueBox, onTracks, onError, onR
     video.muted = muted;
     onTracks?.({
       quality,
-      audioTracks: resolved.audioTracks,
-      subtitleTracks: resolved.subtitleTracks,
+      format: 'hls',
+      audioTracks: normalizeTracks(resolved.audioTracks, 'audio'),
+      subtitleTracks: normalizeTracks(resolved.subtitleTracks, 'subtitle'),
       selectedAudioId: audioId || resolved.audioTracks.find(t => t.selected)?.id || resolved.audioTracks[0]?.id || null,
       selectedSubtitleId: subtitleId,
+      subtitleDelivery: subtitleId ? 'burn' : 'none',
     });
     const Hls = await loadHls();
     if (gen !== loadGen) return { mode: 'hls', quality };
@@ -239,21 +289,11 @@ export function createWatchPlayer({ video, stage, cueBox, onTracks, onError, onR
         fragLoadRetryDelay: 1000,
         xhrSetup: xhr => { xhr.withCredentials = false; },
       });
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (gen === loadGen) onReady?.();
-      });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => { if (gen === loadGen) onReady?.(); });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
         if (gen !== loadGen || !data?.fatal) return;
-        if (retries < 3 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          retries++;
-          hls.startLoad();
-          return;
-        }
-        if (retries < 3 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          retries++;
-          hls.recoverMediaError();
-          return;
-        }
+        if (retries < 3 && data.type === Hls.ErrorTypes.NETWORK_ERROR) { retries++; hls.startLoad(); return; }
+        if (retries < 3 && data.type === Hls.ErrorTypes.MEDIA_ERROR) { retries++; hls.recoverMediaError(); return; }
         onError?.('HLS stream failed to load.');
       });
       hls.loadSource(hlsUrl);
@@ -277,9 +317,13 @@ export function createWatchPlayer({ video, stage, cueBox, onTracks, onError, onR
     surface,
     open,
     stop,
+    getMode: () => mode,
+    getLocalFile: () => localFile,
     getQuality: () => quality,
     getAudioId: () => audioId,
     getSubtitleId: () => subtitleId,
+    getSubtitleMode: () => subtitleMode,
+    getMeta: () => lastMeta,
     unlockAudio() {
       const ctx = surface.ubuplayer()?.audioContext;
       if (ctx?.state === 'suspended') void ctx.resume().catch(() => {});
@@ -290,22 +334,54 @@ export function createWatchPlayer({ video, stage, cueBox, onTracks, onError, onR
       if (surface.isUbuPlayer()) surface.ubuplayer().setAudio(volume, muted);
       else { video.volume = volume; video.muted = muted; }
     },
+    applyPrefs(prefs, getTarget) {
+      const ubu = surface.ubuplayer();
+      if (!ubu) return;
+      ubu.setHdrTarget?.(wantHdrTarget(prefs.hdrMode));
+      ubu.setVideoOptions?.({
+        peakDetect: (prefs.tonemap || 'dynamic') !== 'static',
+        debandMode: prefs.deband || 'auto',
+        scalingMode: prefs.scaling || 'high',
+      });
+      ubu.setBufferPreset?.(prefs.bufferPreset || 'auto');
+      ubu.setAudioMode?.(prefs.audioMode || 'normal');
+      if (prefs.audioOutput && ubu.audioOutput !== prefs.audioOutput && (current || localFile)) {
+        void open(current, { quality, audioId, subtitleId, localFile, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+      }
+    },
     setQuality(nextQuality, getTarget) {
-      if (!current || nextQuality === quality) return;
+      if (!current && !localFile) return;
+      if (nextQuality === quality && !localFile) return;
+      localFile = null;
       void open(current, { quality: nextQuality, audioId, subtitleId, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
     },
     setAudioTrack(id, getTarget) {
       audioId = id || null;
-      if (!current) return;
+      if (!current && !localFile) return;
       if (surface.isUbuPlayer()) surface.ubuplayer().selectAudio(audioId);
       else void open(current, { quality, audioId, subtitleId, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
     },
     setSubtitleTrack(id, getTarget) {
       subtitleId = id || null;
-      clearSubtitles();
-      if (!current) return;
+      clearEmbeddedSubtitles();
+      if (!current && !localFile) return;
       if (surface.isUbuPlayer()) surface.ubuplayer().selectSubtitle(subtitleId);
       else void open(current, { quality, audioId, subtitleId, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+    },
+    setSubtitleMode(nextMode, getTarget) {
+      subtitleMode = nextMode === 'burn' ? 'burn' : 'auto';
+      if (!current || localFile || !subtitleId) return;
+      void open(current, { quality, audioId, subtitleId, subtitleMode, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+    },
+    openLocalFile(file, getTarget) {
+      localFile = file || null;
+      if (!localFile && !current) return;
+      void open(current, { localFile, quality: 'direct', startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+    },
+    clearLocalFile(getTarget) {
+      localFile = null;
+      if (!current) { stop(); return; }
+      void open(current, { localFile: null, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
     },
   };
 }
