@@ -689,12 +689,13 @@ function renderMediaInfo() {
     $('delivery-information').textContent = '';
     return;
   }
+  const source = watchPlayer.getSourceFormat();
   const bits = [
-    m.width && m.height ? `${m.width}×${m.height}` : '',
-    m.videoCodec?.toUpperCase(),
-    m.audioCodec?.toUpperCase(),
-    m.container?.toUpperCase(),
-    m.bitrateKbps ? `${(m.bitrateKbps / 1000).toFixed(1)} Mbps` : '',
+    source?.width && source.height ? `${source.width}×${source.height}` : '',
+    source?.videoCodec?.toUpperCase(),
+    source?.audioCodec?.toUpperCase(),
+    source?.container?.toUpperCase(),
+    source?.bitrate ? `${(source.bitrate / 1000).toFixed(1)} Mbps` : '',
   ].filter(Boolean);
   $('media-information').textContent = bits.join(' · ') || m.title;
   const modeLabel = watchPlayer.getLocalFile()
@@ -1202,11 +1203,11 @@ async function enqueueBulkLibraryItem(item, btn) {
   if (btn) uburoomPopover.show(btn, { text: 'Adding…', state: 'loading' });
   try {
     const { signal } = roomWork;
-    const items = await getEpisodesForContainer(server, rawId, item.type, auth.user?.name || 'Viewer', signal);
+    const { items, truncated } = await getEpisodesForContainer(server, rawId, item.type, auth.user?.name || 'Viewer', signal);
     if (signal.aborted) return;
     if (!items.length) throw new Error('No playable episodes found.');
     await ensureActiveRoom();
-    const res = await roomClient.requestCommand('queue.addBulk', { items });
+    const res = await roomClient.requestCommand('queue.addBulk', { items, truncated });
     const count = Number(res?.added) || items.length;
     const msg = res?.truncated
       ? `Added ${count} episodes (queue limit reached).`

@@ -395,7 +395,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     getAudioId: () => audioId,
     getSubtitleId: () => subtitleId,
     getSubtitleMode: () => subtitleMode,
-    getMeta: () => lastMeta,
+    getSourceFormat: () => localFile ? lastMeta : current?.meta?.Media?.[current.mediaIndex],
     unlockAudio() {
       const ctx = getAudioContext();
       if (ctx?.state === 'suspended') void ctx.resume().catch(() => {});

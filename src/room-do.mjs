@@ -1,3 +1,5 @@
+import { endingState, historyReplayPlan } from '../upstream/uburoom/shared/queue-rules.mjs';
+import { queueExtension, queueWrite, restoreQueue } from './queue.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import {
   Policy,
@@ -18,8 +20,7 @@ const ENDING_COUNTDOWN_MS = 10_000;
 const MAX_QUEUE = 100;
 const MAX_HISTORY = 50;
 const MEDIA_KEYS = [
-  'guid', 'extraGuids', 'originMachineId', 'ratingKey', 'partKey', 'partSize',
-  'container', 'videoCodec', 'audioCodec', 'width', 'height', 'bitrateKbps',
+  'guid', 'extraGuids', 'originMachineId', 'ratingKey',
   'title', 'subtitle', 'summary', 'grandparentTitle', 'parentTitle', 'index',
   'type', 'thumb', 'year', 'durationMs', 'addedBy',
 ];
@@ -38,7 +39,7 @@ function sanitizeMedia(raw, addedBy) {
     const v = raw[key];
     if (v == null) continue;
     if (key === 'extraGuids') out.extraGuids = Array.isArray(v) ? v.map(x => safeStr(x, 80)).filter(Boolean).slice(0, 4) : [];
-    else if (['partSize', 'width', 'height', 'bitrateKbps', 'year', 'durationMs', 'index'].includes(key)) {
+    else if (['year', 'durationMs', 'index'].includes(key)) {
       const n = Number(v);
       if (Number.isFinite(n) && n >= 0) out[key] = key === 'index' ? Math.floor(n) : n;
     } else {
@@ -80,16 +81,10 @@ export class RoomDurableObject extends DurableObject {
     this.clockEpoch = crypto.randomUUID();
     this.sockets = new Map();
     this.heartbeatTimer = null;
-    this.ending = null;
     this.endingTimer = null;
-    this.lastEndedVersion = null;
     this.roomId = null;
     this.room = null;
     this.creatorName = 'Host';
-    this.queue = [];
-    this.history = [];
-    this.autoplay = true;
-    this.queueRevision = 0;
     this.kickedUsers = new Set();
     this.allHosts = true;
     this.loaded = false;
@@ -97,9 +92,10 @@ export class RoomDurableObject extends DurableObject {
       authorize: policyAuthorize,
       now: () => this.clock.now(),
       checkpointMs: 30_000,
-      extensions: { viewerKeys: ['connected'] },
+      extensions: queueExtension,
       onPersist: async draft => this.save(draft),
       onChange: () => {
+        this.syncCountdown();
         this.broadcast();
         void this.checkExpiry();
       },
@@ -137,17 +133,18 @@ export class RoomDurableObject extends DurableObject {
     const savedHistory = entries.get('history');
     this.roomId = saved?.roomId || null;
     this.creatorName = saved?.creatorName || 'Host';
-    this.queue = Array.isArray(savedQueue) ? savedQueue : (Array.isArray(saved?.queue) ? saved.queue : []);
-    this.history = Array.isArray(savedHistory) ? savedHistory : (Array.isArray(saved?.history) ? saved.history : []);
-    this.autoplay = saved?.autoplay ?? true;
-    this.queueRevision = Number.isInteger(saved?.queueRevision) ? saved.queueRevision : 0;
     this.kickedUsers = new Set(Array.isArray(saved?.kickedUsers) ? saved.kickedUsers : []);
     this.allHosts = saved?.allHosts ?? true;
-    if (saved?.creatorId) this.mountRoom(saved);
+    if (saved?.creatorId) {
+      const restored = restoreQueue(saved, savedQueue, savedHistory);
+      this.mountRoom(saved, restored);
+      // Preserve legacy inline lists when the next checkpoint replaces the room document.
+      if (saved.queue || saved.history) await this.ctx.storage.put({ queue: restored.queue, history: restored.history });
+    }
     this.loaded = true;
   }
 
-  mountRoom(saved) {
+  mountRoom(saved, lists = restoreQueue(this.room || saved)) {
     this.creatorName = saved.creatorName || this.creatorName || 'Host';
     const now = this.clock.now();
     const room = createRoomState({
@@ -158,6 +155,7 @@ export class RoomDurableObject extends DurableObject {
       now,
       media: saved.media || null,
     });
+    Object.assign(room, lists);
     room.readinessVersion = crypto.randomUUID();
     if (saved.media && Number.isFinite(saved.position)) {
       const elapsed = !saved.paused && saved.savedAt ? Math.max(0, (Date.now() - saved.savedAt) / 1000) : 0;
@@ -183,10 +181,11 @@ export class RoomDurableObject extends DurableObject {
       paused: Boolean(room.state?.paused),
       position: timelinePosition(room, this.clock.now()),
       savedAt: Date.now(),
-      autoplay: this.autoplay,
-      queueRevision: this.queueRevision,
+      autoplay: room.autoplay,
+      queueRevision: room.queueRevision,
+      ending: room.ending,
     };
-    await this.ctx.storage.put({ room: metaDoc, queue: this.queue, history: this.history });
+    await this.ctx.storage.put({ room: metaDoc, ...queueWrite(room, this.room) });
   }
 
   async checkExpiry() {
@@ -221,85 +220,80 @@ export class RoomDurableObject extends DurableObject {
     }
   }
 
-  clearEnding() {
-    if (this.endingTimer) {
-      clearTimeout(this.endingTimer);
-      this.endingTimer = null;
-    }
-    this.ending = null;
+  async changeQueue(edit) {
+    const result = await this.coordinator.dispatch(this.room, { type: 'queueChange', edit });
+    if (result.error) throw result.error;
   }
 
-  syncEndingWithQueue() {
-    if (!this.ending || (this.ending.state !== 'countdown' && this.ending.state !== 'upNext')) return;
-    const nextQueued = this.queue[0] ? decorateQueueItem(this.queue[0], { source: 'queue' }) : null;
-    if (!nextQueued) {
-      if (this.endingTimer) { clearTimeout(this.endingTimer); this.endingTimer = null; }
-      this.ending = { state: 'finished', completed: this.ending.completed, next: null };
-    } else if (this.ending.next?.id !== nextQueued.id) {
-      this.ending = { ...this.ending, next: nextQueued };
-    }
+  syncEndingWithQueue(room) {
+    const { ending } = room;
+    if (!ending || !['countdown', 'upNext'].includes(ending.state)) return;
+    const next = decorateQueueItem(room.queue[0], { source: 'queue' });
+    if (!next) room.ending = { state: 'finished', completed: ending.completed, next: null };
+    else if (ending.next?.id !== next.id) room.ending = { ...ending, next };
   }
 
-  scheduleEndingCountdown(durationMs = ENDING_COUNTDOWN_MS) {
-    if (this.endingTimer) clearTimeout(this.endingTimer);
+  syncCountdown() {
+    const countdown = this.room?.ending?.countdown;
+    if (this.countdown === countdown) return;
+    this.countdown = countdown;
+    clearTimeout(this.endingTimer);
+    if (!countdown) return;
     this.endingTimer = setTimeout(async () => {
-      this.endingTimer = null;
-      if (!this.room || this.room.closed || this.ending?.state !== 'countdown') return;
-      let started = false;
-      await this.coordinator.step(this.room, room => {
-        if (this.ending?.state !== 'countdown') return;
-        const next = this.queue.shift() || null;
-        this.clearEnding();
-        if (next) {
-          this.queueRevision++;
+      if (this.room?.closed || this.countdown !== countdown) return;
+      try {
+        await this.changeQueue(room => {
+          if (room.ending?.countdown !== countdown) return;
+          const next = room.queue.shift();
+          room.queueRevision++;
           this.loadMediaInStep(room, next, next.position || 0);
-          started = true;
-        } else {
-          room.revision++;
-        }
-      });
-      if (started) await this.save();
-    }, durationMs);
+        });
+      } catch {
+        this.reportSaveFailure();
+      }
+    }, Math.max(0, countdown.endsAt - this.clock.now()));
+  }
+
+  reportSaveFailure() {
+    for (const ws of this.sockets.values()) {
+      try { ws.send(JSON.stringify({ type: 'error', message: 'Could not save the queue. Try again.' })); } catch {}
+    }
   }
 
   async alarm() {
     if (this.sockets.size === 0) {
       this.syncHeartbeat();
-      this.clearEnding();
-      this.lastEndedVersion = null;
+      clearTimeout(this.endingTimer);
+      this.countdown = undefined;
       if (this.room) this.coordinator.delete(this.room.roomId);
       this.room = null;
       this.roomId = null;
-      this.queue = [];
-      this.history = [];
-      this.autoplay = true;
-      this.queueRevision = 0;
       this.kickedUsers.clear();
       this.loaded = false;
       await this.ctx.storage.deleteAll();
     }
   }
 
-  pushHistory(item, outcome, position = 0) {
+  pushHistory(room, item, outcome, position = 0) {
     if (!item) return;
     const duration = Number(item.duration) || 0;
     const clamped = outcome === 'completed'
       ? duration
       : Math.max(0, Math.min(duration || Infinity, Number(position) || 0));
-    this.history.unshift({
+    room.history.unshift({
       ...item,
       summary: undefined,
       position: clamped,
       outcome,
       endedAt: Date.now(),
     });
-    if (this.history.length > MAX_HISTORY) this.history.length = MAX_HISTORY;
+    if (room.history.length > MAX_HISTORY) room.history.length = MAX_HISTORY;
   }
 
   checkQueueRevision(expectedRevision) {
     if (
       expectedRevision !== undefined &&
-      (!Number.isSafeInteger(expectedRevision) || expectedRevision !== this.queueRevision)
+      (!Number.isSafeInteger(expectedRevision) || expectedRevision !== this.room.queueRevision)
     ) {
       return 'Queue changed; refresh before editing';
     }
@@ -308,8 +302,8 @@ export class RoomDurableObject extends DurableObject {
 
   loadMediaInStep(room, media, startPosition = 0) {
     if (media) {
-      this.clearEnding();
-      this.lastEndedVersion = null;
+      room.ending = null;
+      room.lastEndedVersion = null;
     }
     const now = this.clock.now();
     invalidateEpoch(room);
@@ -344,8 +338,8 @@ export class RoomDurableObject extends DurableObject {
     const { waitingForReady, readiness } = snapshotReadiness(room);
     const position = timelinePosition(room, now);
     const currentDecorated = room.media ? decorateQueueItem(room.media, { position }) : null;
-    const nextDecorated = this.queue[0] ? decorateQueueItem(this.queue[0], { rank: 0, position: this.queue[0].position || 0 }) : null;
-    const lastHistoryDecorated = this.history[0] ? decorateQueueItem(this.history[0]) : null;
+    const nextDecorated = room.queue[0] ? decorateQueueItem(room.queue[0], { rank: 0, position: room.queue[0].position || 0 }) : null;
+    const lastHistoryDecorated = room.history[0] ? decorateQueueItem(room.history[0]) : null;
     return {
       type: 'state',
       roomId: room.roomId,
@@ -361,23 +355,23 @@ export class RoomDurableObject extends DurableObject {
       waitingForReady,
       readiness,
       allHosts: this.allHosts,
-      autoplay: { enabled: this.autoplay },
-      hasNext: this.queue.length > 0,
-      ending: this.ending
+      autoplay: { enabled: room.autoplay },
+      hasNext: room.queue.length > 0,
+      ending: room.ending
         ? {
-            state: this.ending.state,
-            completed: this.ending.completed || null,
-            next: this.ending.next || null,
-            ...(this.ending.countdown ? { countdown: this.ending.countdown } : {}),
+            state: room.ending.state,
+            completed: room.ending.completed || null,
+            next: room.ending.next || null,
+            ...(room.ending.countdown ? { countdown: room.ending.countdown } : {}),
           }
         : null,
       queueSummary: {
-        queueLength: this.queue.length,
-        historyLength: this.history.length,
-        pendingCount: this.queue.length,
-        historyCount: this.history.length,
-        queueRevision: this.queueRevision,
-        autoplay: this.autoplay,
+        queueLength: room.queue.length,
+        historyLength: room.history.length,
+        pendingCount: room.queue.length,
+        historyCount: room.history.length,
+        queueRevision: room.queueRevision,
+        autoplay: room.autoplay,
         current: currentDecorated,
         next: nextDecorated,
         lastHistory: lastHistoryDecorated,
@@ -450,8 +444,8 @@ export class RoomDurableObject extends DurableObject {
     }, 10_000);
 
     server.addEventListener('message', async event => {
-      try {
       let msg;
+      try {
       try { msg = JSON.parse(event.data); } catch { return; }
       if (!msg || typeof msg !== 'object') return;
 
@@ -593,66 +587,50 @@ export class RoomDurableObject extends DurableObject {
       }
 
       if (msg.type === 'ended') {
-        let ended = false;
-        let shouldCountdown = false;
-        await this.coordinator.step(this.room, room => {
+        await this.changeQueue(room => {
           if (
             !room.media &&
-            !this.queue.length &&
-            this.ending?.state === 'finished' &&
+            !room.queue.length &&
+            room.ending?.state === 'finished' &&
             msg.mediaVersion &&
-            msg.mediaVersion === this.lastEndedVersion &&
+            msg.mediaVersion === room.lastEndedVersion &&
             msg.nextEpisode
           ) {
             const offered = sanitizeMedia(msg.nextEpisode, actor.name);
             if (offered) {
-              this.ending = {
+              room.ending = {
                 state: 'offer',
-                completed: this.ending.completed,
+                completed: room.ending.completed,
                 next: decorateQueueItem(offered, { source: 'offer' }),
                 offerItem: offered,
               };
               room.revision++;
-              ended = true;
             }
             return;
           }
           if (!room.media || room.mediaVersion !== msg.mediaVersion || room.state.paused) return;
           const pos = timelinePosition(room, this.clock.now());
           if (pos < (room.media.duration || 0) - 3) return;
-          this.pushHistory(room.media, 'completed', room.media.duration);
-          const completed = decorateQueueItem(this.history[0], { entryId: this.history[0].id });
-          const nextQueued = this.queue[0] ? decorateQueueItem(this.queue[0], { source: 'queue' }) : null;
+          this.pushHistory(room, room.media, 'completed', room.media.duration);
+          const completed = decorateQueueItem(room.history[0], { entryId: room.history[0].id });
+          const nextQueued = room.queue[0] ? decorateQueueItem(room.queue[0], { source: 'queue' }) : null;
           const offered = !nextQueued && msg.nextEpisode ? sanitizeMedia(msg.nextEpisode, actor.name) : null;
-          this.lastEndedVersion = room.mediaVersion;
-          this.queueRevision++;
-          this.clearEnding();
+          room.lastEndedVersion = room.mediaVersion;
+          room.queueRevision++;
+          room.ending = null;
           this.loadMediaInStep(room, null);
           const now = this.clock.now();
-          if (nextQueued && this.autoplay) {
-            this.ending = {
-              state: 'countdown',
-              completed,
-              next: nextQueued,
-              countdown: { endsAt: now + ENDING_COUNTDOWN_MS, durationMs: ENDING_COUNTDOWN_MS },
-            };
-            shouldCountdown = true;
-          } else if (nextQueued) {
-            this.ending = { state: 'upNext', completed, next: nextQueued };
-          } else if (offered) {
-            this.ending = {
-              state: 'offer',
-              completed,
-              next: decorateQueueItem(offered, { source: 'offer' }),
-              offerItem: offered,
-            };
-          } else {
-            this.ending = { state: 'finished', completed, next: null };
-          }
-          ended = true;
-        });
-        if (shouldCountdown) this.scheduleEndingCountdown(ENDING_COUNTDOWN_MS);
-        if (ended) await this.save();
+          const countdown = nextQueued && room.autoplay
+            ? { endsAt: now + ENDING_COUNTDOWN_MS, durationMs: ENDING_COUNTDOWN_MS }
+            : null;
+          room.ending = {
+            state: endingState({ countdown, next: nextQueued, offer: offered }),
+            completed,
+            next: nextQueued || decorateQueueItem(offered, { source: 'offer' }),
+            ...(countdown ? { countdown } : {}),
+            ...(offered ? { offerItem: offered } : {}),
+          };
+        }).catch(() => this.reportSaveFailure());
         return;
       }
 
@@ -706,21 +684,20 @@ export class RoomDurableObject extends DurableObject {
           replyOk();
           return;
         }
+        const room = this.room;
         if (action === 'media.autoplay.set') {
           if (!Policy.allowed(this.room, actor.userId, 'autoplay')) {
             replyErr('Auto-play is unavailable for your role.', 403);
             return;
           }
-          this.autoplay = Boolean(args.enabled);
-          await this.coordinator.step(this.room, room => {
-            if (!this.autoplay && this.ending?.state === 'countdown') {
-              if (this.endingTimer) { clearTimeout(this.endingTimer); this.endingTimer = null; }
-              this.ending = { state: 'upNext', completed: this.ending.completed, next: this.ending.next };
+          await this.changeQueue(room => {
+            room.autoplay = Boolean(args.enabled);
+            if (!room.autoplay && room.ending?.state === 'countdown') {
+              room.ending = { state: 'upNext', completed: room.ending.completed, next: room.ending.next };
             }
             room.revision++;
           });
-          await this.save();
-          replyOk({ autoplay: this.autoplay });
+          replyOk({ autoplay: room.autoplay });
           return;
         }
         if (action === 'media.autoplay.cancel') {
@@ -728,10 +705,9 @@ export class RoomDurableObject extends DurableObject {
             replyErr('Auto-play is unavailable for your role.', 403);
             return;
           }
-          if (this.ending?.state === 'countdown') {
-            await this.coordinator.step(this.room, room => {
-              if (this.endingTimer) { clearTimeout(this.endingTimer); this.endingTimer = null; }
-              this.ending = { state: 'upNext', completed: this.ending.completed, next: this.ending.next };
+          if (room.ending?.state === 'countdown') {
+            await this.changeQueue(room => {
+              room.ending = { state: 'upNext', completed: room.ending.completed, next: room.ending.next };
               room.revision++;
             });
           }
@@ -741,19 +717,19 @@ export class RoomDurableObject extends DurableObject {
         if (action === 'queue.list') {
           const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
           const limit = Math.max(1, Math.min(MAX_QUEUE, Math.floor(Number(args.limit) || 100)));
-          const items = this.queue
+          const items = room.queue
             .slice(offset, offset + limit)
             .map((item, i) => decorateQueueItem(item, { rank: offset + i, position: item.position || 0 }));
-          replyOk({ items, total: this.queue.length, queueRevision: this.queueRevision });
+          replyOk({ items, total: room.queue.length, queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.history.list') {
           const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
           const limit = Math.max(1, Math.min(MAX_QUEUE, Math.floor(Number(args.limit) || 100)));
-          const items = this.history
+          const items = room.history
             .slice(offset, offset + limit)
             .map(item => decorateQueueItem(item));
-          replyOk({ items, total: this.history.length, queueRevision: this.queueRevision });
+          replyOk({ items, total: room.history.length, queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.offer.start') {
@@ -761,17 +737,16 @@ export class RoomDurableObject extends DurableObject {
             replyErr('Starting continuation requires queue and playback permissions.', 403);
             return;
           }
-          if (this.ending?.state !== 'offer' || !this.ending.offerItem) {
+          if (room.ending?.state !== 'offer' || !room.ending.offerItem) {
             replyErr('No next episode is available.', 404);
             return;
           }
-          const nextItem = this.ending.offerItem;
-          await this.coordinator.step(this.room, room => {
-            this.queueRevision++;
+          const nextItem = room.ending.offerItem;
+          await this.changeQueue(room => {
+            room.queueRevision++;
             this.loadMediaInStep(room, nextItem, 0);
           });
-          await this.save();
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.addBulk') {
@@ -781,23 +756,24 @@ export class RoomDurableObject extends DurableObject {
           }
           const rawItems = Array.isArray(args.items) ? args.items : [];
           const valid = [];
+          let truncated = Boolean(args.truncated);
           for (const raw of rawItems) {
-            if (valid.length >= MAX_QUEUE + 1) break;
             const item = sanitizeMedia(raw, actor.name);
-            if (item) valid.push(item);
+            if (!item) continue;
+            if (valid.length === MAX_QUEUE + 1) { truncated = true; break; }
+            valid.push(item);
           }
           if (!valid.length) { replyErr('No playable items found.', 400); return; }
           let added = 0;
-          let truncated = false;
           let err = '';
-          await this.coordinator.step(this.room, room => {
-            const list = [...valid];
-            if (!room.media && this.queue.length === 0 && list.length) {
+          await this.changeQueue(room => {
+            const list = valid;
+            if (!room.media && room.queue.length === 0 && list.length) {
               const first = list.shift();
               this.loadMediaInStep(room, first, 0);
               added++;
             }
-            const space = Math.max(0, MAX_QUEUE - this.queue.length);
+            const space = Math.max(0, MAX_QUEUE - room.queue.length);
             if (list.length > 0 && space === 0 && added === 0) {
               err = `Queue limit reached (maximum ${MAX_QUEUE} upcoming items).`;
               return;
@@ -805,22 +781,21 @@ export class RoomDurableObject extends DurableObject {
             const toPush = list.slice(0, space);
             if (toPush.length < list.length) truncated = true;
             if (toPush.length) {
-              this.queue.push(...toPush);
-              this.syncEndingWithQueue();
+              room.queue.push(...toPush);
+              this.syncEndingWithQueue(room);
               added += toPush.length;
             }
             if (added > 0) {
-              this.queueRevision++;
+              room.queueRevision++;
               room.revision++;
             }
           });
           if (err) { replyErr(err, 400); return; }
-          await this.save();
-          replyOk({ added, truncated, queueRevision: this.queueRevision });
+          replyOk({ added, truncated, queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.add' || action === 'queue.playNow') {
-          const isInitial = !this.room.media && !this.queue.length;
+          const isInitial = !this.room.media && !room.queue.length;
           const cap = action === 'queue.playNow' && !isInitial ? 'chooseMedia' : 'addQueue';
           if (!Policy.allowed(this.room, actor.userId, cap)) {
             replyErr('Room queue permission required.', 403);
@@ -830,23 +805,22 @@ export class RoomDurableObject extends DurableObject {
           if (!item) { replyErr('Invalid queue item.', 400); return; }
           const startPos = action === 'queue.playNow' ? Number(args.startPosition) || 0 : 0;
           let err = '';
-          await this.coordinator.step(this.room, room => {
-            if (action === 'queue.playNow' || (!room.media && this.queue.length === 0)) {
-              if (room.media) this.pushHistory(room.media, 'interrupted', timelinePosition(room, this.clock.now()));
-              this.queueRevision++;
+          await this.changeQueue(room => {
+            if (action === 'queue.playNow' || (!room.media && room.queue.length === 0)) {
+              if (room.media) this.pushHistory(room, room.media, 'interrupted', timelinePosition(room, this.clock.now()));
+              room.queueRevision++;
               this.loadMediaInStep(room, item, startPos);
-            } else if (this.queue.length >= MAX_QUEUE) {
+            } else if (room.queue.length >= MAX_QUEUE) {
               err = `Queue limit reached (maximum ${MAX_QUEUE} upcoming items).`;
             } else {
-              this.queue.push(item);
-              this.syncEndingWithQueue();
-              this.queueRevision++;
+              room.queue.push(item);
+              this.syncEndingWithQueue(room);
+              room.queueRevision++;
               room.revision++;
             }
           });
           if (err) { replyErr(err, 400); return; }
-          await this.save();
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.move') {
@@ -860,23 +834,22 @@ export class RoomDurableObject extends DurableObject {
           const targetRank = Number(args.targetRank);
           let err = '';
           let errStatus = 400;
-          await this.coordinator.step(this.room, room => {
-            const fromIndex = this.queue.findIndex(x => x.id === id);
+          await this.changeQueue(room => {
+            const fromIndex = room.queue.findIndex(x => x.id === id);
             if (fromIndex < 0) { err = 'Queue item unavailable.'; errStatus = 404; return; }
-            if (!Number.isInteger(targetRank) || targetRank < 0 || targetRank >= this.queue.length) {
+            if (!Number.isInteger(targetRank) || targetRank < 0 || targetRank >= room.queue.length) {
               err = 'Invalid target rank.';
               return;
             }
             if (fromIndex === targetRank) return;
-            const [item] = this.queue.splice(fromIndex, 1);
-            this.queue.splice(targetRank, 0, item);
-            this.syncEndingWithQueue();
-            this.queueRevision++;
+            const [item] = room.queue.splice(fromIndex, 1);
+            room.queue.splice(targetRank, 0, item);
+            this.syncEndingWithQueue(room);
+            room.queueRevision++;
             room.revision++;
           });
           if (err) { replyErr(err, errStatus); return; }
-          await this.save();
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.playEntry' || action === 'queue.skipTo' || action === 'queue.promote') {
@@ -889,24 +862,23 @@ export class RoomDurableObject extends DurableObject {
           const id = safeStr(args.entryId || args.id, 32);
           const skipPrevious = action === 'queue.skipTo' || Boolean(args.skipPrevious);
           let err = '';
-          await this.coordinator.step(this.room, room => {
-            const idx = this.queue.findIndex(x => x.id === id);
+          await this.changeQueue(room => {
+            const idx = room.queue.findIndex(x => x.id === id);
             if (idx < 0) { err = 'Queue entry unavailable.'; return; }
             if (room.media) {
-              this.pushHistory(room.media, 'interrupted', timelinePosition(room, this.clock.now()));
+              this.pushHistory(room, room.media, 'interrupted', timelinePosition(room, this.clock.now()));
             }
             if (skipPrevious && idx > 0) {
-              const skipped = this.queue.splice(0, idx);
-              for (const s of skipped) this.pushHistory(s, 'skipped', 0);
+              const skipped = room.queue.splice(0, idx);
+              for (const s of skipped) this.pushHistory(room, s, 'skipped', 0);
             }
             const targetIdx = skipPrevious ? 0 : idx;
-            const [item] = this.queue.splice(targetIdx, 1);
-            this.queueRevision++;
+            const [item] = room.queue.splice(targetIdx, 1);
+            room.queueRevision++;
             this.loadMediaInStep(room, item, item.position || 0);
           });
           if (err) { replyErr(err, 404); return; }
-          await this.save();
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.remove') {
@@ -920,32 +892,32 @@ export class RoomDurableObject extends DurableObject {
           const role = safeStr(args.role, 24);
           let err = '';
           let errStatus = 404;
-          await this.coordinator.step(this.room, room => {
+          await this.changeQueue(room => {
             if (id && room.media?.id === id && role !== 'upcoming' && role !== 'history') {
               if (!Policy.allowed(room, actor.userId, 'chooseMedia')) {
                 err = 'Room queue permission required.';
                 errStatus = 403;
                 return;
               }
-              this.queueRevision++;
+              room.queueRevision++;
               this.loadMediaInStep(room, null);
               return;
             }
             if (role !== 'history') {
-              const qIdx = this.queue.findIndex(x => x.id === id);
+              const qIdx = room.queue.findIndex(x => x.id === id);
               if (qIdx >= 0) {
-                this.queue.splice(qIdx, 1);
-                this.syncEndingWithQueue();
-                this.queueRevision++;
+                room.queue.splice(qIdx, 1);
+                this.syncEndingWithQueue(room);
+                room.queueRevision++;
                 room.revision++;
                 return;
               }
             }
             if (role !== 'upcoming') {
-              const hIdx = this.history.findIndex(x => x.id === id);
+              const hIdx = room.history.findIndex(x => x.id === id);
               if (hIdx >= 0) {
-                this.history.splice(hIdx, 1);
-                this.queueRevision++;
+                room.history.splice(hIdx, 1);
+                room.queueRevision++;
                 room.revision++;
                 return;
               }
@@ -953,8 +925,7 @@ export class RoomDurableObject extends DurableObject {
             err = 'Queue item unavailable.';
           });
           if (err) { replyErr(err, errStatus); return; }
-          await this.save();
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.clear') {
@@ -964,14 +935,13 @@ export class RoomDurableObject extends DurableObject {
           }
           const revErr = this.checkQueueRevision(args.expectedRevision);
           if (revErr) { replyErr(revErr, 409); return; }
-          await this.coordinator.step(this.room, room => {
-            this.queue = [];
-            this.syncEndingWithQueue();
-            this.queueRevision++;
+          await this.changeQueue(room => {
+            room.queue = [];
+            this.syncEndingWithQueue(room);
+            room.queueRevision++;
             room.revision++;
           });
-          await this.save();
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.shuffle') {
@@ -981,19 +951,18 @@ export class RoomDurableObject extends DurableObject {
           }
           const revErr = this.checkQueueRevision(args.expectedRevision);
           if (revErr) { replyErr(revErr, 409); return; }
-          if (this.queue.length >= 2) {
-            await this.coordinator.step(this.room, room => {
-              for (let i = this.queue.length - 1; i > 0; i--) {
+          if (room.queue.length >= 2) {
+            await this.changeQueue(room => {
+              for (let i = room.queue.length - 1; i > 0; i--) {
                 const j = Math.floor(Math.random() * (i + 1));
-                [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
+                [room.queue[i], room.queue[j]] = [room.queue[j], room.queue[i]];
               }
-              this.syncEndingWithQueue();
-              this.queueRevision++;
+              this.syncEndingWithQueue(room);
+              room.queueRevision++;
               room.revision++;
             });
-            await this.save();
           }
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.next' || action === 'media.next') {
@@ -1001,17 +970,16 @@ export class RoomDurableObject extends DurableObject {
             replyErr('Room queue permission required.', 403);
             return;
           }
-          if (!this.queue.length) { replyOk({ queueRevision: this.queueRevision }); return; }
-          await this.coordinator.step(this.room, room => {
+          if (!room.queue.length) { replyOk({ queueRevision: room.queueRevision }); return; }
+          await this.changeQueue(room => {
             if (room.media) {
-              this.pushHistory(room.media, 'skipped', timelinePosition(room, this.clock.now()));
+              this.pushHistory(room, room.media, 'skipped', timelinePosition(room, this.clock.now()));
             }
-            const next = this.queue.shift() || null;
-            this.queueRevision++;
+            const next = room.queue.shift() || null;
+            room.queueRevision++;
             this.loadMediaInStep(room, next, next?.position || 0);
           });
-          await this.save();
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.history.replay' || action === 'queue.history.goBack') {
@@ -1027,19 +995,22 @@ export class RoomDurableObject extends DurableObject {
           const id = safeStr(args.entryId || args.id, 32);
           let err = '';
           let errStatus = 404;
-          await this.coordinator.step(this.room, room => {
-            const hIdx = this.history.findIndex(x => x.id === id);
+          await this.changeQueue(room => {
+            const hIdx = room.history.findIndex(x => x.id === id);
             if (hIdx < 0) { err = 'History entry unavailable.'; return; }
-            const target = this.history[hIdx];
+            const target = room.history[hIdx];
+            const plan = historyReplayPlan(target, {
+              history: room.history, current: room.media, restore: isRestore,
+              resume: Boolean(args.resume), space: MAX_QUEUE - room.queue.length,
+            });
+            if (!plan) {
+              err = `Going back would exceed the queue limit (maximum ${MAX_QUEUE} upcoming items).`;
+              errStatus = 400;
+              return;
+            }
+            const { restored, position: targetPos } = plan;
             if (isRestore) {
-              const newerHistory = this.history.slice(0, hIdx).reverse();
-              const restored = [...newerHistory, ...(room.media ? [room.media] : [])];
-              if (this.queue.length + restored.length > MAX_QUEUE) {
-                err = `Going back would exceed the queue limit (maximum ${MAX_QUEUE} upcoming items).`;
-                errStatus = 400;
-                return;
-              }
-              this.history.splice(0, hIdx + 1);
+              room.history.splice(0, hIdx + 1);
               const freshRestored = restored.map(item => ({
                 ...item,
                 id: crypto.randomUUID().slice(0, 12),
@@ -1047,17 +1018,13 @@ export class RoomDurableObject extends DurableObject {
                 outcome: undefined,
                 endedAt: undefined,
               }));
-              this.queue.unshift(...freshRestored);
+              room.queue.unshift(...freshRestored);
             } else {
-              this.history.splice(hIdx, 1);
+              room.history.splice(hIdx, 1);
               if (room.media) {
-                this.pushHistory(room.media, 'interrupted', timelinePosition(room, this.clock.now()));
+                this.pushHistory(room, room.media, 'interrupted', timelinePosition(room, this.clock.now()));
               }
             }
-            const shouldResume = isRestore ? target.outcome !== 'completed' : Boolean(args.resume);
-            const targetPos = shouldResume
-              ? Math.max(0, Math.min(target.duration || 0, Number(target.position) || 0))
-              : 0;
             const fresh = {
               ...target,
               id: crypto.randomUUID().slice(0, 12),
@@ -1065,12 +1032,11 @@ export class RoomDurableObject extends DurableObject {
               outcome: undefined,
               endedAt: undefined,
             };
-            this.queueRevision++;
+            room.queueRevision++;
             this.loadMediaInStep(room, fresh, targetPos);
           });
           if (err) { replyErr(err, errStatus); return; }
-          await this.save();
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.history.clear') {
@@ -1080,13 +1046,12 @@ export class RoomDurableObject extends DurableObject {
           }
           const revErr = this.checkQueueRevision(args.expectedRevision);
           if (revErr) { replyErr(revErr, 409); return; }
-          await this.coordinator.step(this.room, room => {
-            this.history = [];
-            this.queueRevision++;
+          await this.changeQueue(room => {
+            room.history = [];
+            room.queueRevision++;
             room.revision++;
           });
-          await this.save();
-          replyOk({ queueRevision: this.queueRevision });
+          replyOk({ queueRevision: room.queueRevision });
           return;
         }
         if (this.room.readinessTimedOut && (action === 'media.play' || action === 'media.toggle')) {
@@ -1106,7 +1071,13 @@ export class RoomDurableObject extends DurableObject {
         if (res?.error) replyErr(res.error.message, res.error.status || 400);
         else replyOk();
       }
-      } catch { return; }
+      } catch {
+        const reqId = safeStr(msg?.reqId, 64);
+        const message = 'Could not save room changes. Try again.';
+        try {
+          server.send(JSON.stringify(reqId ? { type: 'ack', reqId, ok: false, status: 503, message } : { type: 'error', message }));
+        } catch {}
+      }
     });
 
     const onDrop = ev => {

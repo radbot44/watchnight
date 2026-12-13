@@ -185,16 +185,17 @@ function pickMedia(meta) {
     const m = list[i];
     if (m?.Part?.length === 1 && m.Part[0]?.key && m.Part[0].accessible !== false) return [i, m, m.Part[0]];
   }
-  const m = list[0];
-  const part = m?.Part?.[0];
-  return m && part?.key ? [0, m, part] : null;
+  return null;
 }
 
 export function buildMediaDescriptor(server, meta, addedBy) {
   const picked = pickMedia(meta);
   if (!picked) throw new Error('No playable media part found.');
-  const [, media, part] = picked;
-  const { audioTracks, subtitleTracks } = extractTracks(part);
+  const [, media] = picked;
+  const durationMs = Number(meta.duration || media.duration);
+  if (!meta.ratingKey || !Number.isFinite(durationMs) || durationMs < 1000 || durationMs > 86_400_000) {
+    throw new Error('Missing or invalid Plex title information.');
+  }
   const subtitle = meta.type === 'episode'
     ? `${meta.grandparentTitle || ''} · S${String(meta.parentIndex || 0).padStart(2, '0')}E${String(meta.index || 0).padStart(2, '0')}`.replace(/^ · /, '')
     : meta.year ? String(meta.year) : '';
@@ -203,36 +204,26 @@ export function buildMediaDescriptor(server, meta, addedBy) {
     : (meta.thumb || meta.parentThumb || meta.grandparentThumb || '');
   return {
     guid: meta.guid || '',
-    extraGuids: (meta.Guid || []).map(g => g.id).filter(Boolean),
+    extraGuids: (meta.Guid || []).map(g => g.id).filter(Boolean).slice(0, 4),
     originMachineId: server.machineId,
     ratingKey: String(meta.ratingKey),
-    partKey: part.key,
-    partSize: Number(part.size) || 0,
-    container: media.container || part.container || '',
-    videoCodec: media.videoCodec || '',
-    audioCodec: media.audioCodec || '',
-    width: Number(media.width) || 0,
-    height: Number(media.height) || 0,
-    bitrateKbps: Number(media.bitrate) || 0,
     title: meta.title || 'Untitled',
     subtitle,
-    summary: meta.summary || undefined,
+    summary: meta.summary?.slice(0, 240) || undefined,
     grandparentTitle: meta.grandparentTitle || undefined,
     parentTitle: meta.parentTitle || undefined,
     index: Number.isInteger(meta.index) ? meta.index : undefined,
     type: meta.type || '',
     thumb,
     year: Number(meta.year) || undefined,
-    durationMs: Number(meta.duration || media.duration) || 0,
-    audioTracks,
-    subtitleTracks,
+    durationMs,
     addedBy,
   };
 }
 
 const EPISODE_LIST_QUERY = '?includeGuids=1&excludeElements=Role,Director,Writer,Producer,Country,Similar,Rating,UltraBlurColors,Field';
 
-export async function getEpisodesForContainer(server, ratingKey, type, addedBy, signal, limit = 102) {
+export async function getEpisodesForContainer(server, ratingKey, type, addedBy, signal, limit = 101) {
   const path = type === 'season'
     ? `/library/metadata/${ratingKey}/children${EPISODE_LIST_QUERY}`
     : `/library/metadata/${ratingKey}/allLeaves${EPISODE_LIST_QUERY}`;
@@ -241,15 +232,15 @@ export async function getEpisodesForContainer(server, ratingKey, type, addedBy, 
   const rows = type === 'show' && rawRows.some(m => Number(m.parentIndex) > 0)
     ? rawRows.filter(m => Number(m.parentIndex) !== 0)
     : rawRows;
-  const out = [];
+  const items = [];
   for (const row of rows) {
-    if (out.length >= limit) break;
-    if (!pickMedia(row)) continue;
     try {
-      out.push(buildMediaDescriptor(server, row, addedBy));
-    } catch {}
+      const item = buildMediaDescriptor(server, row, addedBy);
+      if (items.length === limit) return { items, truncated: true };
+      items.push(item);
+    } catch { /* Skip inaccessible episodes. */ }
   }
-  return out;
+  return { items, truncated: false };
 }
 
 export async function getNextEpisodeDescriptor(server, currentMedia, addedBy, signal) {
