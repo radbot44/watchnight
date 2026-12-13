@@ -1551,7 +1551,7 @@ $('pip').onclick = () => void togglePiP().catch(() => {});
 $('pip-return').onclick = () => pipWindow?.close();
 
 // Buttons & header actions
-$('plex-signin-btn').onclick = async () => {
+export async function startSignIn() {
   $('lobby-error').hidden = true;
   $('plex-signin-btn').disabled = true;
   try {
@@ -1565,7 +1565,8 @@ $('plex-signin-btn').onclick = async () => {
   } finally {
     $('plex-signin-btn').disabled = false;
   }
-};
+}
+$('plex-signin-btn').onclick = () => void startSignIn();
 $('signout-btn').onclick = () => {
   discovery.abort();
   discovery = new AbortController();
@@ -1689,3 +1690,5 @@ else if (location.pathname.startsWith('/r/')) {
   $('lobby-error').textContent = 'Enter a valid room code or link.';
   $('lobby-error').hidden = false;
 }
+
+export { enterRoom };

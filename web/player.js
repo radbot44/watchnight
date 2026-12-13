@@ -121,8 +121,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   let lastMeta = null;
   let sharedAudioCtx = null;
   let activeHls = null;
-
-  if (SUPPORTS_WEBCODECS) warmUbuPlayerGpu();
+  let gpuWarmed = false;
 
   function getAudioContext() {
     if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
@@ -264,6 +263,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     const useBurn = subtitleMode === 'burn' && Boolean(subtitleId);
 
     if ((localFile || (quality === 'direct' && useUbu && !useBurn)) && SUPPORTS_WEBCODECS) {
+      if (!gpuWarmed) { gpuWarmed = true; warmUbuPlayerGpu(); }
       mode = localFile ? 'local' : 'ubuplayer';
       const source = localFile
         ? { file: localFile }

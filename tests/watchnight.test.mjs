@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { after, before, test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { chromium, firefox } from 'playwright-core';
 import { unstable_dev } from 'wrangler';
+import { verifyStagedAssets } from '../scripts/stage-assets.mjs';
 import { queueExtension, queueWrite, restoreQueue } from '../src/queue.mjs';
 import { createRoomCoordinator, createRoomState } from '../upstream/uburoom/shared/sync/index.mjs';
 import { createPlexLibraryAdapter, getEpisodesForContainer } from '../web/plex.js';
@@ -308,6 +309,24 @@ test('shared history restore and ending rules work in WatchNight rooms', async t
   assert.equal(peer.state.media.ratingKey, '1');
 });
 
+test('staged assets pass verification and catch broken imports or notice drift', t => {
+  const hlsPkg = JSON.parse(readFileSync('node_modules/hls.js/package.json', 'utf8'));
+  verifyStagedAssets('dist/public', hlsPkg.version);
+
+  const dir = mkdtempSync(joinPath(tmpdir(), 'watchnight-stage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(joinPath(dir, 'vendor'), { recursive: true });
+  writeFileSync(joinPath(dir, 'index.html'), '<script type="module" src="/boot.js"></script>');
+  writeFileSync(joinPath(dir, 'boot.js'), "import '/missing.js';\n");
+  writeFileSync(joinPath(dir, 'vendor', 'hls.mjs'), 'export default {};\n');
+  writeFileSync(joinPath(dir, 'vendor', 'THIRD_PARTY_NOTICES.txt'), `hls.js ${hlsPkg.version} (Apache-2.0)\n`);
+  assert.throws(() => verifyStagedAssets(dir, hlsPkg.version), /missing\.js/);
+
+  writeFileSync(joinPath(dir, 'boot.js'), 'export const ok = true;\n');
+  writeFileSync(joinPath(dir, 'vendor', 'THIRD_PARTY_NOTICES.txt'), 'hls.js 0.0.1 (Apache-2.0)\n');
+  assert.throws(() => verifyStagedAssets(dir, hlsPkg.version), /THIRD_PARTY_NOTICES\.txt/);
+});
+
 function clip() {
   return execFileSync('ffmpeg', [
     '-v', 'error', '-f', 'lavfi', '-i', 'color=size=160x90:rate=24',
@@ -367,13 +386,27 @@ for (const engine of [chromium, firefox]) {
       const host = await join(t, id);
       const link = base + '/r/' + id;
       const external = [];
-      const track = req => { if (!req.url().startsWith(base)) external.push(new URL(req.url()).pathname); };
+      const scripts = [];
+      const track = req => {
+        const u = new URL(req.url());
+        if (!req.url().startsWith(base)) external.push(u.pathname);
+        else if (u.pathname.endsWith('.js') || u.pathname.endsWith('.mjs')) scripts.push(u.pathname);
+      };
       page.on('request', track);
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(base);
+      await page.locator('#join-input').waitFor();
+      assert.deepEqual([...new Set(scripts)].sort(), ['/boot.js', '/theme.js']);
+      const themeBefore = await page.evaluate(() => document.documentElement.dataset.theme);
+      await page.locator('#theme-toggle').click();
+      const themeAfter = await page.evaluate(() => document.documentElement.dataset.theme);
+      assert.notEqual(themeAfter, themeBefore);
+      await page.locator('#theme-toggle').click();
+      assert.deepEqual([...new Set(scripts)].sort(), ['/boot.js', '/theme.js']);
       await page.locator('#join-input').fill(id.toUpperCase());
       await page.locator('#join-form button').click();
       await page.locator('.room-person').nth(1).waitFor();
+      assert.ok(scripts.includes('/app.js'));
       assert.equal(page.url(), link);
       assert.ok(await page.locator('#section-tab-media').isHidden());
       assert.ok((await host.command('queue.add', { item: item(1) })).ok);
