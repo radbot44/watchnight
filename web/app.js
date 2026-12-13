@@ -125,12 +125,18 @@ setBtn($('close-room'), 'logout', 'Leave room');
 setBtn($('section-tab-room'), 'armchair-2', 'Room');
 setBtn($('section-tab-queue'), 'queue-cards', 'Queue');
 setBtn($('section-tab-media'), 'clapperboard', 'Media');
+$('lobby-icon-direct').replaceChildren(icon(document, 'clapperboard'));
+$('lobby-icon-libraries').replaceChildren(icon(document, 'users'));
+$('lobby-icon-auth').replaceChildren(icon(document, 'lock'));
+$('library-signed-out-icon').replaceChildren(icon(document, 'clapperboard'));
 
 const prefs = loadPrefs();
 let auth = getStoredAuth();
 let servers = [];
 let serversPromise = null;
 const serverWaiters = new Set();
+const roomReadyWaiters = new Set();
+let pendingAutoRoom = null;
 let roomClient = null;
 let currentRoomId = null;
 let pendingRoomId = parseRoomCode(location.pathname);
@@ -262,6 +268,20 @@ function syncRoomLocation() {
   if (location.pathname !== target) history.replaceState(history.state, '', target);
 }
 
+function handlePopstate() {
+  const code = parseRoomCode(location.pathname);
+  if (code && code !== currentRoomId) {
+    if (auth.token && auth.user) enterRoom(code, { push: false });
+    else { pendingRoomId = code; updateAuthUI(); }
+  } else if (!code && currentRoomId) {
+    leaveRoom({ push: false });
+  } else if (!code && pendingRoomId) {
+    pendingRoomId = '';
+    updateAuthUI();
+  }
+}
+window.addEventListener('popstate', handlePopstate);
+
 const library = mountLibrary($('library-content'), {
   request: plexAdapter.request,
   artwork: plexAdapter.artwork,
@@ -274,16 +294,17 @@ const library = mountLibrary($('library-content'), {
   addToQueue: async item => { await enqueueLibraryItem(item, false); },
   getPlayer: () => {
     const st = roomClient?.getState();
+    const signedIn = Boolean(auth.token && auth.user);
     return {
       id: currentRoomId,
-      durable: Boolean(currentRoomId),
+      durable: Boolean(currentRoomId || signedIn),
       mediaId: st?.media?.ratingKey || '',
       mediaVersion: st?.mediaVersion || '',
-      canPlayback: Boolean(st?.you?.canPlayback),
-      canManage: Boolean(st?.you?.canQueue),
+      canPlayback: currentRoomId ? Boolean(st?.you?.canPlayback) : signedIn,
+      canManage: currentRoomId ? Boolean(st?.you?.canQueue) : signedIn,
       capabilities: {
-        addQueue: Boolean(st?.you?.canQueue),
-        chooseMedia: Boolean(st?.you?.canChooseMedia),
+        addQueue: currentRoomId ? Boolean(st?.you?.canQueue) : signedIn,
+        chooseMedia: currentRoomId ? Boolean(st?.you?.canChooseMedia) : signedIn,
       },
     };
   },
@@ -718,14 +739,88 @@ function seedQueueArtwork(st) {
   }
 }
 
+function notifyRoomReady(st) {
+  if (!st?.you) return;
+  for (const waiter of [...roomReadyWaiters]) {
+    roomReadyWaiters.delete(waiter);
+    waiter.resolve(st);
+  }
+}
+
+function rejectRoomReady(err) {
+  for (const waiter of [...roomReadyWaiters]) {
+    roomReadyWaiters.delete(waiter);
+    waiter.reject(err);
+  }
+}
+
+function syncQueueEmptyActions(signedIn, inRoom) {
+  const actions = document.querySelector('#queue-empty-screen .queue-empty-actions');
+  if (!actions) return;
+  let signinBtn = $('queue-signin-btn');
+  if (!signinBtn) {
+    signinBtn = document.createElement('button');
+    signinBtn.id = 'queue-signin-btn';
+    signinBtn.className = 'quiet';
+    signinBtn.type = 'button';
+    signinBtn.textContent = 'Sign in with Plex';
+    signinBtn.onclick = () => {
+      const target = $('plex-signin-btn');
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        target.focus();
+        target.click();
+      }
+    };
+    actions.prepend(signinBtn);
+  }
+  const allOtherBtns = [...actions.querySelectorAll('button')].filter(b => b !== signinBtn);
+  const browseBtn = allOtherBtns.find(b => b.getAttribute('aria-label') === 'Browse media' || b.textContent?.trim() === 'Browse media');
+  if (inRoom) {
+    signinBtn.hidden = true;
+    if (browseBtn) browseBtn.hidden = false;
+    return;
+  }
+  const titleEl = document.querySelector('#queue-empty-screen .queue-empty-title');
+  if (titleEl) titleEl.textContent = 'Queue is empty';
+  signinBtn.hidden = signedIn;
+  if (browseBtn) {
+    browseBtn.hidden = !signedIn;
+    browseBtn.disabled = !signedIn;
+  }
+}
+
+function renderOutsideRoomPanels() {
+  if (currentRoomId) return;
+  const signedIn = Boolean(auth.token && auth.user);
+  $('room-people-open').textContent = 'Not in a room';
+  $('room-copy').disabled = true;
+  $('room-share').disabled = true;
+  $('room-bar').hidden = true;
+  const roster = $('room-participants');
+  roster.classList.remove('has-sync', 'can-kick');
+  roster.style.removeProperty('--roster-rows');
+  roster.style.gridTemplateColumns = 'minmax(0, 1fr)';
+  const empty = document.createElement('p');
+  empty.className = 'wn-room-empty';
+  empty.textContent = 'Start or join a room to watch with friends.';
+  roster.replaceChildren(empty);
+  queueUI.render();
+  syncQueueEmptyActions(signedIn, false);
+}
+
 function renderRoomState(st) {
   if (!st) return;
+  notifyRoomReady(st);
   seedQueueArtwork(st);
   renderTransport();
   renderTrackControls();
   playerUI.render();
   library.setBusy(false);
 
+  $('room-copy').disabled = false;
+  $('room-share').disabled = false;
+  $('room-bar').hidden = false;
   const viewers = st.viewers || [];
   $('room-people-open').textContent = viewers.length === 1 ? '1 viewer' : `${viewers.length} viewers`;
   const allHostsRow = $('all-hosts-row');
@@ -783,6 +878,7 @@ function renderRoomState(st) {
   roster.replaceChildren(...vNodes);
 
   queueUI.render(st.queueSummary);
+  syncQueueEmptyActions(Boolean(auth.token && auth.user), true);
 }
 
 function focusLibrary() {
@@ -790,18 +886,55 @@ function focusLibrary() {
   $('library-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+async function ensureActiveRoom() {
+  if (currentRoomId && roomClient?.getState()?.you) return { created: false };
+  if (pendingAutoRoom) return pendingAutoRoom;
+  pendingAutoRoom = (async () => {
+    let created = false;
+    if (!currentRoomId) {
+      const res = await fetch('/api/rooms', { method: 'POST' });
+      if (!res.ok) throw new Error('Could not create room.');
+      const { roomId } = await res.json();
+      created = true;
+      enterRoom(roomId);
+    }
+    if (!roomClient?.getState()?.you) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          roomReadyWaiters.delete(waiter);
+          reject(new Error('Timed out joining room.'));
+        }, 8000);
+        const waiter = {
+          resolve: st => { clearTimeout(timer); resolve(st); },
+          reject: err => { clearTimeout(timer); reject(err); },
+        };
+        roomReadyWaiters.add(waiter);
+      });
+    }
+    return { created };
+  })();
+  try {
+    return await pendingAutoRoom;
+  } finally {
+    pendingAutoRoom = null;
+  }
+}
+
 async function enqueueLibraryItem(item, playNow, options) {
-  if (!roomClient) return;
   const server = plexAdapter.findServer(item.serverId);
   if (!server) return;
   const rawId = String(item.id).split(':')[0];
   const full = await getMetadata(server, rawId);
   const desc = buildMediaDescriptor(server, full || { ratingKey: rawId, title: item.title }, auth.user?.name || 'Viewer');
   const startPosition = Number(options?.position) > 0 ? Number(options.position) : 0;
+  const { created } = await ensureActiveRoom();
   await roomClient.requestCommand(playNow ? 'queue.playNow' : 'queue.add', {
     item: desc,
     ...(playNow && startPosition > 0 ? { startPosition } : {}),
   });
+  if (playNow && created) {
+    $('stage').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }
 
 function resetLocalFileUI() {
@@ -869,9 +1002,16 @@ function updateAuthUI() {
   $('account-name').textContent = auth.user?.name || '';
   $('lobby-signed-out').hidden = signedIn;
   $('lobby-signed-in').hidden = !signedIn;
-  $('lobby-pitch').textContent = pendingRoomId && !signedIn
-    ? 'Sign in with Plex to join this WatchNight.'
-    : 'Watch your Plex library in sync with friends.';
+  $('library-signed-out').hidden = signedIn;
+  $('library-content').hidden = !signedIn;
+  const isInvite = Boolean(pendingRoomId && !signedIn);
+  $('lobby-heading').textContent = isInvite
+    ? 'You\u2019re invited to a WatchNight.'
+    : 'Watch Plex together, in sync.';
+  $('lobby-pitch').textContent = isInvite
+    ? 'Sign in with Plex to join this room. Media streams directly between your browser and Plex—WatchNight never sees your token or video.'
+    : 'Start a watch party from your Plex library and drop a link in chat. Media streams straight between each browser and Plex—WatchNight only syncs the timeline and never sees your token or video.';
+  if (!currentRoomId) renderOutsideRoomPanels();
 }
 
 function applyLibraryCatalog() {
@@ -906,15 +1046,15 @@ function initPlexServers() {
   return serversPromise;
 }
 
-function teardownRoom() {
+function teardownRoom({ renderOutside = true } = {}) {
   if (pipWindow) { try { pipWindow.close(); } catch {} pipWindow = null; }
+  rejectRoomReady(new Error('Left room.'));
   playerUI.reset();
   const shareEl = $('room-share-dialog');
   if (shareEl?.open) try { shareEl.close(); } catch {}
   roomClient?.close();
   roomClient = null;
   currentRoomId = null;
-  queueUI.render();
   mediaError = '';
   watchPlayer.stop();
   resetLocalFileUI();
@@ -922,21 +1062,27 @@ function teardownRoom() {
   $('local-subtitle-clear').hidden = true;
   library.setRoom(undefined);
   document.body.classList.remove('theater');
+  document.body.classList.add('outside-room', 'idle-player');
   $('theater').setAttribute('aria-pressed', 'false');
   showRoomStatus('');
   $('room-reconnect').hidden = true;
-  $('app').hidden = true;
-  $('lobby-view').hidden = false;
+  $('stage-lobby').hidden = false;
+  $('empty-stage').hidden = true;
+  if (renderOutside) renderOutsideRoomPanels();
 }
 
 function enterRoom(roomId, { push = true } = {}) {
-  teardownRoom();
+  teardownRoom({ renderOutside: false });
   currentRoomId = roomId;
   pendingRoomId = '';
   $('lobby-error').hidden = true;
   if (push && location.pathname !== `/r/${roomId}`) history.pushState(null, '', `/r/${roomId}`);
-  $('lobby-view').hidden = true;
-  $('app').hidden = false;
+  document.body.classList.remove('outside-room');
+  $('stage-lobby').hidden = true;
+  $('empty-stage').hidden = false;
+  $('room-copy').disabled = false;
+  $('room-share').disabled = false;
+  $('room-bar').hidden = false;
   library.setRoom(roomId);
   applyLibraryCatalog();
   roomClient = createRoomClient({
@@ -972,17 +1118,6 @@ function leaveRoom({ push = true } = {}) {
   teardownRoom();
   if (push && location.pathname !== '/') history.pushState(null, '', '/');
 }
-
-window.addEventListener('popstate', e => {
-  if (e.state?.uburoomLibrary) return;
-  const code = parseRoomCode(location.pathname);
-  if (code && code !== currentRoomId) {
-    if (auth.token && auth.user) enterRoom(code, { push: false });
-    else { pendingRoomId = code; updateAuthUI(); }
-  } else if (!code && currentRoomId) {
-    leaveRoom({ push: false });
-  }
-});
 
 setInterval(() => {
   if (!roomClient) return;
@@ -1083,6 +1218,7 @@ $('signout-btn').onclick = () => {
   signOutPlex();
   auth = { token: '', user: null };
   servers = [];
+  void library.setCatalog(undefined);
   leaveRoom();
   updateAuthUI();
 };
