@@ -53,7 +53,7 @@ function wantHdrTarget(mode) {
   return Boolean(globalThis.matchMedia?.('(dynamic-range: high)')?.matches);
 }
 
-function buildPlexHlsUrl({ server, ratingKey, quality, audioId, subtitleId, session }) {
+function buildPlexHlsParams({ server, ratingKey, quality, audioId, subtitleId, session }) {
   const q = QUALITIES.find(x => x.id === quality && x.bitrate) || QUALITIES[4];
   const burn = Boolean(subtitleId);
   const params = new URLSearchParams({
@@ -62,7 +62,7 @@ function buildPlexHlsUrl({ server, ratingKey, quality, audioId, subtitleId, sess
     partIndex: '0',
     protocol: 'hls',
     directPlay: '0',
-    directStream: '1',
+    directStream: burn ? '0' : '1',
     fastSeek: '1',
     hasMDE: '1',
     offset: '0',
@@ -84,7 +84,7 @@ function buildPlexHlsUrl({ server, ratingKey, quality, audioId, subtitleId, sess
     params.set('advancedSubtitles', 'burn');
     params.set('subtitleSize', '100');
   }
-  return `${server.conn.uri}/video/:/transcode/universal/start.m3u8?${params}`;
+  return params;
 }
 
 function normalizeTracks(list, kind) {
@@ -256,7 +256,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     if (quality === 'direct') quality = '720p4';
     mode = 'hls';
     const session = crypto.randomUUID();
-    const hlsUrl = buildPlexHlsUrl({
+    const hlsParams = buildPlexHlsParams({
       server: resolved.server,
       ratingKey: resolved.meta.ratingKey,
       quality,
@@ -264,6 +264,31 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       subtitleId,
       session,
     });
+    const hlsUrl = `${resolved.server.conn.uri}/video/:/transcode/universal/start.m3u8?${hlsParams}`;
+    if (resolved.part?.id) {
+      const partParams = new URLSearchParams({
+        subtitleStreamID: subtitleId ? String(subtitleId) : '0',
+        allParts: '1',
+        'X-Plex-Token': resolved.server.accessToken,
+      });
+      if (audioId) partParams.set('audioStreamID', String(audioId));
+      await fetch(`${resolved.server.conn.uri}/library/parts/${encodeURIComponent(resolved.part.id)}?${partParams}`, {
+        method: 'PUT',
+        mode: 'cors',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: AbortSignal.timeout(5_000),
+      }).catch(() => {});
+      if (gen !== loadGen) return { mode: 'hls', quality };
+    }
+    await fetch(`${resolved.server.conn.uri}/video/:/transcode/universal/decision?${hlsParams}`, {
+      headers: { Accept: 'application/json' },
+      mode: 'cors',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => {});
+    if (gen !== loadGen) return { mode: 'hls', quality };
     video.volume = volume;
     video.muted = muted;
     onTracks?.({
@@ -303,6 +328,9 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       video.addEventListener('loadedmetadata', () => {
         if (startPos > 0) video.currentTime = startPos;
         if (gen === loadGen) onReady?.();
+      }, { once: true });
+      video.addEventListener('error', () => {
+        if (gen === loadGen && !surface.isUbuPlayer()) onError?.('HLS stream failed to load.');
       }, { once: true });
     } else {
       onError?.('HLS playback is not supported in this browser.');

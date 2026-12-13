@@ -42,13 +42,22 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
   let clockTimer = null;
   const pendingPings = new Map();
 
+  const videoAdapter = createVideoElementAdapter(video);
+  let cachedUbu = null;
+  let cachedUbuAdapter = null;
+
   const playerAdapter = {
     hasFrameEvidence: true,
     bufferModel: 'ranges',
     supportsRateSync: true,
     _active() {
       const ubu = surface.ubuplayer();
-      return ubu ? createUbuPlayerAdapter(ubu) : createVideoElementAdapter(video);
+      if (!ubu) return videoAdapter;
+      if (ubu !== cachedUbu) {
+        cachedUbu = ubu;
+        cachedUbuAdapter = createUbuPlayerAdapter(ubu);
+      }
+      return cachedUbuAdapter;
     },
     readyState: () => playerAdapter._active().readyState(),
     currentTime: () => playerAdapter._active().currentTime(),

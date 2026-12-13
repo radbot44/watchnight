@@ -79,6 +79,7 @@ export class RoomDurableObject extends DurableObject {
     this.sockets = new Map();
     this.roomId = null;
     this.room = null;
+    this.creatorName = 'Host';
     this.queue = [];
     this.allHosts = true;
     this.loaded = false;
@@ -108,6 +109,7 @@ export class RoomDurableObject extends DurableObject {
     if (this.loaded) return;
     const saved = await this.ctx.storage.get('room');
     this.roomId = saved?.roomId || roomId;
+    this.creatorName = saved?.creatorName || 'Host';
     this.queue = Array.isArray(saved?.queue) ? saved.queue : [];
     this.allHosts = saved?.allHosts ?? true;
     if (saved?.creatorId) this.mountRoom(saved);
@@ -115,10 +117,11 @@ export class RoomDurableObject extends DurableObject {
   }
 
   mountRoom(saved) {
+    this.creatorName = saved.creatorName || this.creatorName || 'Host';
     const room = createRoomState({
       roomId: saved.roomId,
       creatorId: saved.creatorId,
-      creatorName: saved.creatorName || 'Host',
+      creatorName: this.creatorName,
       permissions: permissionsFor(this.allHosts),
       now: this.clock.now(),
       media: saved.media || null,
@@ -135,7 +138,7 @@ export class RoomDurableObject extends DurableObject {
     await this.ctx.storage.put('room', {
       roomId: this.room.roomId,
       creatorId: this.room.creatorId,
-      creatorName: this.room.hostName,
+      creatorName: this.creatorName || 'Host',
       allHosts: this.allHosts,
       media: this.room.media,
       position: timelinePosition(this.room, this.clock.now()),
@@ -162,12 +165,15 @@ export class RoomDurableObject extends DurableObject {
     }
   }
 
-  loadMediaInStep(room, media) {
+  loadMediaInStep(room, media, startPosition = 0) {
     const now = this.clock.now();
     room.media = media;
     room.mediaVersion = crypto.randomUUID();
     room.readinessVersion = crypto.randomUUID();
-    room.position = 0;
+    const pos = Number(startPosition);
+    room.position = media && Number.isFinite(pos) && pos > 0
+      ? Math.max(0, Math.min(media.duration || 0, pos))
+      : 0;
     room.changedAt = now;
     room.startAt = undefined;
     room.pauseAt = undefined;
@@ -339,16 +345,16 @@ export class RoomDurableObject extends DurableObject {
       }
 
       if (msg.type === 'ended') {
-        if (this.room.media && this.room.mediaVersion === msg.mediaVersion && !this.room.state.paused) {
-          const pos = timelinePosition(this.room, this.clock.now());
-          if (pos >= (this.room.media.duration || 0) - 3) {
-            await this.coordinator.step(this.room, room => {
-              const next = this.queue.shift() || null;
-              this.loadMediaInStep(room, next);
-            });
-            await this.save();
-          }
-        }
+        let advanced = false;
+        await this.coordinator.step(this.room, room => {
+          if (!room.media || room.mediaVersion !== msg.mediaVersion || room.state.paused) return;
+          const pos = timelinePosition(room, this.clock.now());
+          if (pos < (room.media.duration || 0) - 3) return;
+          const next = this.queue.shift() || null;
+          this.loadMediaInStep(room, next);
+          advanced = true;
+        });
+        if (advanced) await this.save();
         return;
       }
 
@@ -378,15 +384,17 @@ export class RoomDurableObject extends DurableObject {
         if (action === 'room.kick') {
           if (!Policy.canKickParticipant(this.room, actor.userId, String(args.userId || ''))) return;
           await this.coordinator.dispatch(this.room, { type: 'kick', userId: String(args.userId) });
+          await this.save();
           return;
         }
         if (action === 'queue.add' || action === 'queue.playNow') {
           if (!Policy.allowed(this.room, actor.userId, action === 'queue.playNow' ? 'chooseMedia' : 'addQueue')) return;
           const item = sanitizeMedia(args.item, actor.name);
           if (!item) return;
+          const startPos = action === 'queue.playNow' ? Number(args.startPosition) || 0 : 0;
           await this.coordinator.step(this.room, room => {
             if (action === 'queue.playNow' || !room.media) {
-              this.loadMediaInStep(room, item);
+              this.loadMediaInStep(room, item, startPos);
             } else {
               this.queue.push(item);
               room.revision++;

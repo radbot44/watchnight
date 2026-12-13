@@ -186,6 +186,8 @@ function buildPlayerUIState() {
   const audio = trackInfo.audioTracks || [];
   const subtitles = trackInfo.subtitleTracks || [];
   return {
+    id: currentRoomId || '',
+    epoch: st?.epoch,
     mediaId: st?.media?.id || '',
     mediaVersion: st?.mediaVersion || '',
     mediaUrl: st?.media ? 'plex' : '',
@@ -208,9 +210,12 @@ function buildPlayerUIState() {
 
 const playerUI = uburoomPlayerUI.mount({
   getState: buildPlayerUIState,
-  execute: (action, args) => {
+  execute: (actionOrCmd, args) => {
+    const action = typeof actionOrCmd === 'object' ? actionOrCmd?.action : actionOrCmd;
+    const cmdArgs = typeof actionOrCmd === 'object' ? actionOrCmd?.args : args;
+    if (!action) return Promise.resolve();
     if (action === 'media.toggle') watchPlayer.unlockAudio();
-    roomClient?.sendCommand(action, args);
+    roomClient?.sendCommand(action, cmdArgs || {});
     return Promise.resolve();
   },
   fail: msg => showRoomStatus(msg),
@@ -224,12 +229,13 @@ const playerUI = uburoomPlayerUI.mount({
     if ('quality' in patch) watchPlayer.setQuality(patch.quality, getTarget);
     if ('audioId' in patch) watchPlayer.setAudioTrack(patch.audioId, getTarget);
     if ('subtitleId' in patch) {
-      if (!patch.subtitleId && localSubFile) {
+      const subId = !patch.subtitleId || patch.subtitleId === 'off' ? null : patch.subtitleId;
+      if (!subId && localSubFile) {
         localSubFile = null;
         $('local-subtitle-clear').hidden = true;
       }
-      watchPlayer.setSubtitleTrack(patch.subtitleId || null, getTarget);
-      trackInfo.selectedSubtitleId = patch.subtitleId || null;
+      watchPlayer.setSubtitleTrack(subId, getTarget);
+      trackInfo.selectedSubtitleId = subId;
     }
     if ('subtitleMode' in patch) {
       prefs.subtitleMode = patch.subtitleMode;
@@ -245,12 +251,17 @@ const playerUI = uburoomPlayerUI.mount({
 const library = mountLibrary($('library-content'), {
   request: plexAdapter.request,
   artwork: plexAdapter.artwork,
-  load: async item => { await enqueueLibraryItem(item, true); },
+  load: async (item, options) => {
+    await enqueueLibraryItem(item, true, options);
+    return { status: 'applied' };
+  },
+  close: () => {},
   addToQueue: async item => { await enqueueLibraryItem(item, false); },
   getPlayer: () => {
     const st = roomClient?.getState();
     return {
       id: currentRoomId,
+      durable: Boolean(currentRoomId),
       mediaId: st?.media?.ratingKey || '',
       mediaVersion: st?.mediaVersion || '',
       canPlayback: Boolean(st?.you?.canPlayback),
@@ -746,14 +757,18 @@ function focusLibrary() {
   $('library-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-async function enqueueLibraryItem(item, playNow) {
+async function enqueueLibraryItem(item, playNow, options) {
   if (!roomClient) return;
   const server = plexAdapter.findServer(item.serverId);
   if (!server) return;
   const rawId = String(item.id).split(':')[0];
   const full = await getMetadata(server, rawId);
   const desc = buildMediaDescriptor(server, full || { ratingKey: rawId, title: item.title }, auth.user?.name || 'Viewer');
-  roomClient.sendCommand(playNow ? 'queue.playNow' : 'queue.add', { item: desc });
+  const startPosition = Number(options?.position) > 0 ? Number(options.position) : 0;
+  roomClient.sendCommand(playNow ? 'queue.playNow' : 'queue.add', {
+    item: desc,
+    ...(playNow && startPosition > 0 ? { startPosition } : {}),
+  });
 }
 
 async function handleMediaChange(media) {
