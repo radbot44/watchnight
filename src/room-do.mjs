@@ -5,6 +5,7 @@ import {
   createRoomCoordinator,
   createRoomState,
   createServerClock,
+  invalidateEpoch,
   policyAuthorize,
   snapshotReadiness,
   timelinePosition,
@@ -128,13 +129,13 @@ export class RoomDurableObject extends DurableObject {
     });
   }
 
-  async ensureLoaded(roomId) {
+  async ensureLoaded() {
     if (this.loaded) return;
     const entries = await this.ctx.storage.get(['room', 'queue', 'history']);
     const saved = entries.get('room');
     const savedQueue = entries.get('queue');
     const savedHistory = entries.get('history');
-    this.roomId = saved?.roomId || roomId;
+    this.roomId = saved?.roomId || null;
     this.creatorName = saved?.creatorName || 'Host';
     this.queue = Array.isArray(savedQueue) ? savedQueue : (Array.isArray(saved?.queue) ? saved.queue : []);
     this.history = Array.isArray(savedHistory) ? savedHistory : (Array.isArray(saved?.history) ? saved.history : []);
@@ -268,6 +269,7 @@ export class RoomDurableObject extends DurableObject {
       this.lastEndedVersion = null;
       if (this.room) this.coordinator.delete(this.room.roomId);
       this.room = null;
+      this.roomId = null;
       this.queue = [];
       this.history = [];
       this.autoplay = true;
@@ -310,6 +312,7 @@ export class RoomDurableObject extends DurableObject {
       this.lastEndedVersion = null;
     }
     const now = this.clock.now();
+    invalidateEpoch(room);
     room.media = media;
     room.mediaVersion = crypto.randomUUID();
     room.readinessVersion = crypto.randomUUID();
@@ -328,7 +331,6 @@ export class RoomDurableObject extends DurableObject {
     room.initialViewers = new Set(room.viewers.keys());
     for (const v of room.viewers.values()) v.ready = false;
     if (media) beginReadiness(room, now);
-    room.revision++;
     room.lastActivity = now;
   }
 
@@ -421,27 +423,28 @@ export class RoomDurableObject extends DurableObject {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/init') {
       const { roomId } = await request.json();
-      await this.ensureLoaded(roomId);
+      await this.ensureLoaded();
       const existing = await this.ctx.storage.get('room');
       if (this.room || existing?.creatorId || existing?.reservedAt || this.sockets.size > 0) {
         return new Response('Room exists', { status: 409 });
       }
-      this.roomId = roomId;
       await this.ctx.storage.put('room', {
         roomId,
         reservedAt: Date.now(),
         allHosts: this.allHosts,
         kickedUsers: [...this.kickedUsers],
       });
+      this.roomId = roomId;
       await this.ctx.storage.setAlarm(Date.now() + EMPTY_TTL_MS);
       return Response.json({ ok: true });
     }
     const roomId = url.searchParams.get('roomId');
-    await this.ensureLoaded(roomId);
+    await this.ensureLoaded();
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
     let session = null;
     let dropped = false;
+    let joining = false;
     const joinTimer = setTimeout(() => {
       if (!session && !dropped) try { server.close(4001, 'Join timeout'); } catch {}
     }, 10_000);
@@ -452,6 +455,7 @@ export class RoomDurableObject extends DurableObject {
       try { msg = JSON.parse(event.data); } catch { return; }
       if (!msg || typeof msg !== 'object') return;
 
+      if (session && this.sockets.get(session.viewerId) !== server) return;
       if (msg.type === 'pong') {
         if (session && this.room) {
           if (!this.room.viewers.has(session.viewerId)) {
@@ -492,8 +496,17 @@ export class RoomDurableObject extends DurableObject {
           server.send(JSON.stringify({ type: 'error', message: 'Invalid viewer identity.' }));
           return;
         }
+        if (joining || session) return;
+        joining = true;
         const userId = await hashSecret(secret);
         if (dropped) return;
+        // Only /init reserves a code. An old link must never create a new room.
+        if (!this.roomId || this.roomId !== roomId) {
+          clearTimeout(joinTimer);
+          server.send(JSON.stringify({ type: 'unavailable' }));
+          server.close(4004, 'Room unavailable');
+          return;
+        }
         if (this.kickedUsers.has(userId)) {
           try { server.send(JSON.stringify({ type: 'kicked' })); server.close(4003, 'Removed'); } catch {}
           return;
@@ -502,7 +515,7 @@ export class RoomDurableObject extends DurableObject {
         const viewerId = safeStr(msg.viewerId, 64) || crypto.randomUUID();
         if (!this.room || this.room.closed) {
           this.mountRoom({
-            roomId: this.roomId || roomId,
+            roomId: this.roomId,
             creatorId: this.room?.creatorId || userId,
             creatorName: name,
             media: this.room?.media || null,
@@ -510,33 +523,27 @@ export class RoomDurableObject extends DurableObject {
             position: this.room ? timelinePosition(this.room, this.clock.now()) : 0,
           });
         }
-        const prev = this.sockets.get(viewerId);
-        if (prev && prev !== server) try { prev.close(4000, 'Replaced'); } catch {}
-        this.sockets.set(viewerId, server);
-        this.syncHeartbeat();
         const actor = { userId, name };
         const res = await this.coordinator.dispatch(this.room, { type: 'join', viewerId, actor });
         if (res?.error) {
-          if (this.sockets.get(viewerId) === server) this.sockets.delete(viewerId);
-          this.syncHeartbeat();
+          joining = false;
           server.send(JSON.stringify({ type: 'error', message: res.error.message }));
           return;
         }
+        const prev = this.sockets.get(viewerId);
         if (dropped) {
-          if (this.sockets.get(viewerId) === server) this.sockets.delete(viewerId);
-          this.syncHeartbeat();
-          if (this.room && !this.room.closed) {
-            void this.coordinator.dispatch(this.room, { type: 'disconnect', viewerId, planned: false });
-          }
-          void this.checkExpiry();
+          if (!prev) void this.coordinator.dispatch(this.room, { type: 'disconnect', viewerId, planned: false });
           return;
         }
+        clearTimeout(joinTimer);
+        session = { viewerId, actor };
+        this.sockets.set(viewerId, server);
+        if (prev) try { prev.close(4000, 'Replaced'); } catch {}
+        this.syncHeartbeat();
         await this.coordinator.step(this.room, r => {
           const v = r.viewers.get(viewerId);
           if (v) v.ready = false;
         }, { quiet: true });
-        clearTimeout(joinTimer);
-        session = { viewerId, actor };
         await this.save();
         if (dropped) return;
         await this.ctx.storage.deleteAlarm();
@@ -556,9 +563,14 @@ export class RoomDurableObject extends DurableObject {
         try { server.close(4002, 'Presence timed out'); } catch {}
         return;
       }
-      this.coordinator.run(this.room, { type: 'touch', viewerId });
+      const touch = { type: 'touch', viewerId };
+      if (msg.type !== 'command') {
+        await this.coordinator.dispatch(this.room, touch);
+        if (this.sockets.get(viewerId) !== server || !this.room) return;
+      }
 
       if (msg.type === 'ready') {
+        if (msg.mediaVersion !== this.room.mediaVersion || msg.readinessVersion !== this.room.readinessVersion) return;
         if (msg.ready && this.room.initialGate && this.room.readinessTimedOut && !this.room.manualPaused) {
           await this.coordinator.step(this.room, r => { r.readinessTimedOut = false; }, { quiet: true });
         }
@@ -575,18 +587,8 @@ export class RoomDurableObject extends DurableObject {
       }
 
       if (msg.type === 'stream') {
-        if (!this.room) return;
-        const available = Boolean(msg.available);
-        await this.coordinator.step(this.room, room => {
-          const v = room.viewers.get(viewerId);
-          if (v) v.readinessBypassedVersion = available ? undefined : room.mediaVersion;
-        }, { quiet: true });
-        if (!this.room.initialGate) return;
-        await this.coordinator.dispatch(this.room, {
-          type: 'stream',
-          viewerId,
-          available,
-        });
+        if (msg.mediaVersion !== this.room.mediaVersion) return;
+        await this.coordinator.dispatch(this.room, { type: 'stream', viewerId, available: Boolean(msg.available) });
         return;
       }
 
@@ -670,15 +672,15 @@ export class RoomDurableObject extends DurableObject {
         };
         if (!action) return;
         const args = msg.args && typeof msg.args === 'object' ? msg.args : {};
-        if (action.startsWith('media.') || msg.epoch !== undefined || msg.expiresAt !== undefined) {
-          const envCheck = validateCommandEnvelope(
-            { epoch: msg.epoch, expiresAt: msg.expiresAt ?? this.clock.now() + 2500 },
-            { expectedEpoch: this.room.epoch, now: this.clock.now(), maxTtlMs: 5000 },
-          );
-          if (!envCheck.ok) {
-            replyErr('Stale command.', 409);
-            return;
-          }
+        // A busy mailbox would defer the mutation past these checks. Never replay
+        // an old click across a pending commit or a change of title.
+        const admission = this.coordinator.runSync(this.room, touch);
+        const check = validateCommandEnvelope(msg, {
+          expectedEpoch: this.room.epoch, now: this.clock.now(), maxTtlMs: 5000,
+        });
+        if (admission.error || !check.ok || msg.mediaVersion !== this.room.mediaVersion) {
+          replyErr(admission.error?.message || 'Stale command.', 409);
+          return;
         }
         if (action === 'room.allHosts') {
           if (actor.userId !== this.room.creatorId) { replyErr('Room creator permission required.', 403); return; }
@@ -1113,7 +1115,8 @@ export class RoomDurableObject extends DurableObject {
       clearTimeout(joinTimer);
       if (!session) return;
       const { viewerId, actor } = session;
-      if (this.sockets.get(viewerId) === server) this.sockets.delete(viewerId);
+      if (this.sockets.get(viewerId) !== server) return;
+      this.sockets.delete(viewerId);
       this.syncHeartbeat();
       if (this.room && !this.room.closed) {
         const isLeave = ev?.code === 1000 && ev?.reason === 'Leave';

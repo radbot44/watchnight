@@ -19,11 +19,11 @@
 
 @layer components {
   /* Prevent login button & library empty state flash before ES module executes */
-  html[data-signed-in='true'] #lobby-signed-out,
+  html[data-signed-in='true'] #plex-signin-btn,
   html[data-signed-in='true'] #library-signed-out {
     display: none;
   }
-  html:not([data-signed-in='true']) #lobby-signed-in,
+  html:not([data-signed-in='true']) #create-room-btn,
   html:not([data-signed-in='true']) #library-content {
     display: none;
   }
@@ -236,7 +236,7 @@
   #library-panel {
     transition: opacity 0.2s ease;
   }
-  html:not([data-signed-in='true']) :is(#room-column, #library-panel, #section-tabs, #mobile-section-tabs) {
+  html:not([data-signed-in='true']) body.outside-room :is(#room-column, #library-panel, #section-tabs, #mobile-section-tabs) {
     opacity: 0.42;
     pointer-events: none;
     user-select: none;
@@ -280,6 +280,7 @@
     color: var(--muted);
   }
 
+  html:not([data-signed-in='true']) body:not(.outside-room) :is(#join-form, .wn-lobby-points, .player-chrome),
   body.outside-room #empty-stage,
   body.outside-room .player-chrome {
     display: none;
@@ -310,6 +311,10 @@
 }
 
 @layer layout {
+  html:not([data-signed-in='true']) body:not(.outside-room) #library-panel,
+  #section-tab-media[hidden] {
+    display: none;
+  }
   body[data-layout='phone'] .wn-github-label {
     display: none;
   }

@@ -115,6 +115,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   let volume = 1;
   let muted = false;
   let loadGen = 0;
+  let preparingHls;
   let readyGen = -1;
   let embeddedCueKey = '';
   let lastMeta = null;
@@ -160,6 +161,9 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
 
   function stop() {
     loadGen++;
+    preparingHls?.abort();
+    current = null;
+    lastMeta = null;
     stopPlexTranscode();
     clearEmbeddedSubtitles();
     if (hls) { try { hls.destroy(); } catch {} hls = null; }
@@ -305,6 +309,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     });
     const hlsUrl = `${resolved.server.conn.uri}/video/:/transcode/universal/start.m3u8?${hlsParams}`;
     const hlsPromise = loadHls();
+    preparingHls = new AbortController();
     if (resolved.part?.id && (audioId || subtitleId)) {
       const partParams = new URLSearchParams({
         subtitleStreamID: subtitleId ? String(subtitleId) : '0',
@@ -316,7 +321,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         mode: 'cors',
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.any([preparingHls.signal, AbortSignal.timeout(5_000)]),
       }).catch(() => {});
       if (gen !== loadGen) return { mode: 'hls', quality };
     }
@@ -325,7 +330,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       mode: 'cors',
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.any([preparingHls.signal, AbortSignal.timeout(10_000)]),
     }).catch(() => {});
     if (gen !== loadGen) return { mode: 'hls', quality };
     activeHls = { uri: resolved.server.conn.uri, token: resolved.server.accessToken, session };
@@ -367,18 +372,18 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       video.addEventListener('loadedmetadata', () => {
         if (gen !== loadGen) return;
         if (startPos > 0) video.currentTime = startPos;
-      }, { once: true });
+      }, { once: true, signal: preparingHls.signal });
       video.addEventListener('error', () => {
         if (gen === loadGen && !surface.isUbuPlayer()) onError?.('HLS stream failed to load.');
-      }, { once: true });
+      }, { once: true, signal: preparingHls.signal });
     } else {
       onError?.('HLS playback is not supported in this browser.');
     }
     return { mode: 'hls', quality };
   }
 
-  video.addEventListener('canplay', () => { if (!surface.isUbuPlayer()) fireReady(loadGen); });
-  video.addEventListener('ended', () => { if (!surface.isUbuPlayer()) onEnded?.(); });
+  video.addEventListener('canplay', () => { if (mode === 'hls') fireReady(loadGen); });
+  video.addEventListener('ended', () => { if (mode === 'hls') onEnded?.(); });
 
   return {
     surface,

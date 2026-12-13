@@ -19,11 +19,11 @@ function getIdentity() {
   return { viewerSecret, viewerId };
 }
 
-export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorrectionMode, onState, onMediaChange, onAutoplayBlocked, onError, onKicked, onConnection }) {
+export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorrectionMode, onState, onMediaChange, onAutoplayBlocked, onError, onExit, onConnection }) {
   const { viewerSecret, viewerId } = getIdentity();
   const clock = Timing.clock();
   const presentation = Timing.presentation();
-  const { surface, videoElement: video } = { surface: watchPlayer.surface, videoElement: watchPlayer.surface.videoElement };
+  const { surface } = watchPlayer;
 
   let ws = null;
   let state = null;
@@ -48,7 +48,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     pendingCommands.clear();
   }
 
-  const videoAdapter = createVideoElementAdapter(video);
+  const videoAdapter = createVideoElementAdapter(surface.videoElement);
   let cachedUbu = null;
   let cachedUbuAdapter = null;
 
@@ -89,11 +89,11 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
   }
 
   function send(msg) {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }
 
   function reportReadiness() {
-    if (!state?.media || !state.readinessVersion) return Promise.resolve();
+    if (!state?.media || mediaLoadedVersion !== state.mediaVersion || !state.readinessVersion) return Promise.resolve();
     const key = `${state.mediaVersion}:${state.readinessVersion}`;
     if (lastReadinessReported === key) return Promise.resolve();
     if (playerAdapter.readyState() < 2 || playerAdapter.seeking()) return Promise.resolve();
@@ -123,11 +123,17 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     decodedFrames: () => surface.playbackQuality()?.totalVideoFrames || 0,
     unlockLocal: async () => { watchPlayer.unlockAudio(); },
     reportReadiness,
-    render: () => { onState?.(state); },
+    // The app already updates the timeline on its own timer and controls on state changes.
+    render: () => {},
     checkFrames: () => {},
     sample: () => {},
-    error: msg => { playbackError = msg; onError?.(msg); },
+    error: msg => {
+      if (closed) return;
+      playbackError = msg;
+      onError?.(msg);
+    },
     playing: (version, blocked) => {
+      if (closed) return;
       autoplayBlocked = Boolean(blocked);
       if (version) readyVersion = version;
       onAutoplayBlocked?.(autoplayBlocked);
@@ -138,8 +144,9 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     cancelRepeat: id => clearInterval(id),
   });
 
-  for (const ev of ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'canplay']) {
-    surface.addEventListener(ev, () => {
+  const events = ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'canplay'];
+  const cleanups = events.map(ev => {
+    const listener = () => {
       if (ev === 'waiting') playerWaiting = true;
       if (ev === 'playing' || ev === 'canplay') playerWaiting = false;
       sync.event(ev);
@@ -147,7 +154,31 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
         void reportReadiness();
         void sync.synchronize();
       }
-    });
+    };
+    surface.addEventListener(ev, listener);
+    return () => surface.removeEventListener(ev, listener);
+  });
+
+  function close(reason = 'Left room.') {
+    if (closed) return;
+    closed = true;
+    clearTimeout(reconnectTimer);
+    clearInterval(clockTimer);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('online', onOnline);
+    for (const remove of cleanups) remove();
+    rejectPendingCommands(reason);
+    sync.close();
+    const socket = ws;
+    ws = null;
+    state = null;
+    try { socket?.close(1000, 'Leave'); } catch {}
+  }
+
+  function command(action, args) {
+    const t = clock.read();
+    const now = t.valid ? t.serverTime : state.serverNow + performance.now() - receivedAt;
+    return { type: 'command', action, args, epoch: state.epoch, mediaVersion: state.mediaVersion, expiresAt: Math.round(now + 2500) };
   }
 
   function pingClock() {
@@ -172,8 +203,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       onConnection?.('connected');
       send({ type: 'join', viewerSecret, viewerId, displayName });
       pingClock();
-      setTimeout(pingClock, 250);
-      setTimeout(pingClock, 500);
+      for (const delay of [250, 500]) setTimeout(() => { if (ws === socket) pingClock(); }, delay);
       clearInterval(clockTimer);
       clockTimer = setInterval(pingClock, 4000);
     });
@@ -202,16 +232,10 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
         return;
       }
       if (msg.type === 'error') { onError?.(msg.message); return; }
-      if (msg.type === 'kicked') {
-        closed = true;
-        clearTimeout(reconnectTimer);
-        clearInterval(clockTimer);
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-        window.removeEventListener('online', onOnline);
-        rejectPendingCommands('You were removed from the room.');
-        watchPlayer.stop();
-        sync.close();
-        (onKicked || onError)?.('You were removed from the room.');
+      if (msg.type === 'kicked' || msg.type === 'unavailable') {
+        const reason = msg.type === 'kicked' ? 'You were removed from the room.' : 'Room not found or expired. Check the code or ask for a new link.';
+        close(reason);
+        (onExit || onError)?.(reason);
         return;
       }
       if (msg.type === 'state') {
@@ -234,6 +258,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
           readyVersion = null;
           lastReadinessReported = '';
           playbackError = '';
+          playerWaiting = autoplayBlocked = false;
           sync.reset();
           onMediaChange?.(msg.media, msg.mediaVersion);
         } else {
@@ -261,6 +286,9 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     reconnectTimer = null;
     clearInterval(clockTimer);
     if (ws) {
+      pendingPings.clear();
+      rejectPendingCommands('Reconnecting.');
+      lastReadinessReported = '';
       const stale = ws;
       ws = null;
       try { stale.close(4000, 'Reconnect'); } catch {}
@@ -303,17 +331,18 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       return Math.min(state.media.duration || base, base + elapsed);
     },
     markMediaLoaded(version) {
-      if (mediaLoadedVersion === version) return;
+      if (!state || state.mediaVersion !== version || mediaLoadedVersion === version) return;
       mediaLoadedVersion = version;
       playbackError = '';
-      send({ type: 'stream', available: true });
+      send({ type: 'stream', mediaVersion: state.mediaVersion, available: true });
       void reportReadiness();
       void sync.synchronize();
     },
-    markMediaError(msg) {
+    markStreamUnavailable(msg = '') {
+      if (!state?.media) return;
       playbackError = msg;
-      send({ type: 'stream', available: false });
-      onError?.(msg);
+      send({ type: 'stream', mediaVersion: state.mediaVersion, available: false });
+      if (msg) onError?.(msg);
     },
     notifyEnded(nextEpisode = null, mediaVersion = state?.mediaVersion) {
       if (mediaVersion) {
@@ -332,19 +361,14 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     },
     sendCommand(action, args = {}) {
       if (!state) return;
-      const t = clock.read();
-      const payload = { type: 'command', action, args, epoch: state.epoch };
-      if (t.valid) payload.expiresAt = Math.round(t.serverTime + 2500);
-      send(payload);
+      send(command(action, args));
     },
     requestCommand(action, args = {}, { timeoutMs = 15000 } = {}) {
       if (!state || !ws || ws.readyState !== WebSocket.OPEN) {
         return Promise.reject(new Error('Not connected to room.'));
       }
       const reqId = crypto.randomUUID().slice(0, 12);
-      const t = clock.read();
-      const payload = { type: 'command', reqId, action, args, epoch: state.epoch };
-      if (t.valid) payload.expiresAt = Math.round(t.serverTime + 2500);
+      const payload = { ...command(action, args), reqId };
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pendingCommands.delete(reqId);
@@ -355,15 +379,6 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       });
     },
     reconnect,
-    close() {
-      closed = true;
-      clearTimeout(reconnectTimer);
-      clearInterval(clockTimer);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('online', onOnline);
-      rejectPendingCommands('Left room.');
-      sync.close();
-      try { ws?.close(1000, 'Leave'); } catch {}
-    },
+    close,
   };
 }

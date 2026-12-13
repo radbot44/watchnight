@@ -111,16 +111,14 @@
                 <div class="wn-lobby-inner">
                   <h1 id="lobby-heading" class="wn-lobby-heading">Watch Plex together</h1>
                   <p id="lobby-pitch" class="wn-lobby-pitch">Pick a movie or show, drop a link in chat, and watch in sync.</p>
-                  <div id="lobby-signed-out" class="wn-lobby-actions">
+                  <div class="wn-lobby-actions wn-lobby-actions-row">
                     <button id="plex-signin-btn" class="primary wn-signin-btn" type="button">
                       <img src="/assets/plex-icon.png" alt="" class="wn-plex-img" />
                       <span>Sign in with Plex</span>
                     </button>
-                  </div>
-                  <div id="lobby-signed-in" class="wn-lobby-actions wn-lobby-actions-row" hidden>
-                    <button id="create-room-btn" class="primary wn-create-btn" type="button">Start a room</button>
+                    <button id="create-room-btn" hidden class="primary wn-create-btn" type="button">Start a room</button>
                     <form id="join-form" class="wn-join-row">
-                      <input id="join-input" type="text" placeholder="Room code or link" autocomplete="off" />
+                      <input id="join-input" aria-label="Room code or link" type="text" placeholder="Room code or link" autocomplete="off" />
                       <button class="quiet" type="submit">Join</button>
                     </form>
                   </div>
@@ -136,7 +134,7 @@
                     </li>
                     <li class="wn-lobby-point">
                       <span id="lobby-icon-privacy" class="wn-lobby-point-icon" aria-hidden="true"></span>
-                      <span>Your Plex login stays on your device · <a href="https://uburoom.com" target="_blank" rel="noopener noreferrer">Self-host uburoom</a> for guest links</span>
+                      <span>Anyone with the code can join. Each viewer needs Plex access to watch.</span>
                     </li>
                   </ul>
                 </div>

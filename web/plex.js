@@ -76,23 +76,24 @@ async function probeConnection(conn, token, timeoutMs, signal) {
   return conn;
 }
 
-async function bestConnection(resource) {
+async function bestConnection(resource, signal) {
   const conns = (resource.connections || []).filter(c => c.protocol === 'https' || location.protocol === 'http:');
   const local = conns.filter(c => c.local && !c.relay);
   const wan = conns.filter(c => !c.local && !c.relay);
   const relay = conns.filter(c => c.relay);
   const ac = new AbortController();
+  const probeSignal = signal ? AbortSignal.any([ac.signal, signal]) : ac.signal;
   const timers = [];
   const wait = (ms, early) => new Promise(resolve => {
     const t = setTimeout(resolve, ms);
     timers.push(t);
     const done = () => { clearTimeout(t); resolve(); };
-    ac.signal.addEventListener('abort', done, { once: true });
+    probeSignal.addEventListener('abort', done, { once: true });
     early?.then(done, done);
   });
   const raceGroup = (list, ms) => (
-    !ac.signal.aborted && list.length
-      ? Promise.any(list.map(c => probeConnection(c, resource.accessToken, ms, ac.signal)))
+    !probeSignal.aborted && list.length
+      ? Promise.any(list.map(c => probeConnection(c, resource.accessToken, ms, probeSignal)))
       : Promise.reject()
   );
   const localP = raceGroup(local, 2500);
@@ -108,22 +109,19 @@ async function bestConnection(resource) {
   }
 }
 
-export async function discoverServers(accountToken, onServer) {
-  const res = await fetch(`${PLEX_TV}/resources?includeHttps=1&includeRelay=1`, { headers: plexTvHeaders(accountToken) });
+export async function discoverServers(accountToken, signal) {
+  const res = await fetch(`${PLEX_TV}/resources?includeHttps=1&includeRelay=1`, { headers: plexTvHeaders(accountToken), signal });
   if (!res.ok) throw new Error('Could not list Plex servers.');
   const list = await res.json();
   const servers = list
     .filter(r => String(r.provides || '').includes('server') && r.accessToken)
     .sort((a, b) => Number(b.presence !== false) - Number(a.presence !== false) || Number(Boolean(b.owned)) - Number(Boolean(a.owned)));
-  const found = [];
-  await Promise.all(servers.map(async s => {
-    const conn = await bestConnection(s);
+  const found = await Promise.all(servers.map(async s => {
+    const conn = await bestConnection(s, signal);
     if (!conn) return;
-    const srv = { name: s.name, machineId: s.clientIdentifier, accessToken: s.accessToken, owned: Boolean(s.owned), conn };
-    found.push(srv);
-    onServer?.(srv, [...found]);
+    return { name: s.name, machineId: s.clientIdentifier, accessToken: s.accessToken, owned: Boolean(s.owned), conn };
   }));
-  return found;
+  return found.filter(Boolean);
 }
 
 export async function plexJson(server, path, signal) {
@@ -146,13 +144,13 @@ export function thumbUrl(server, thumb, width = 200, height = 300) {
   return `${server.conn.uri}/photo/:/transcode?width=${width}&height=${height}&minSize=1&url=${encodeURIComponent(thumb)}&X-Plex-Token=${encodeURIComponent(server.accessToken)}`;
 }
 
-export async function getSections(server) {
-  const data = await plexJson(server, '/library/sections');
+export async function getSections(server, signal) {
+  const data = await plexJson(server, '/library/sections', signal);
   return (data.MediaContainer?.Directory || []).filter(d => d.type === 'movie' || d.type === 'show');
 }
 
-export async function getMetadata(server, ratingKey) {
-  const data = await plexJson(server, `/library/metadata/${ratingKey}`);
+export async function getMetadata(server, ratingKey, signal) {
+  const data = await plexJson(server, `/library/metadata/${ratingKey}`, signal);
   return data.MediaContainer?.Metadata?.[0] || null;
 }
 
@@ -234,11 +232,11 @@ export function buildMediaDescriptor(server, meta, addedBy) {
 
 const EPISODE_LIST_QUERY = '?includeGuids=1&excludeElements=Role,Director,Writer,Producer,Country,Similar,Rating,UltraBlurColors,Field';
 
-export async function getEpisodesForContainer(server, ratingKey, type, addedBy, limit = 102) {
+export async function getEpisodesForContainer(server, ratingKey, type, addedBy, signal, limit = 102) {
   const path = type === 'season'
     ? `/library/metadata/${ratingKey}/children${EPISODE_LIST_QUERY}`
     : `/library/metadata/${ratingKey}/allLeaves${EPISODE_LIST_QUERY}`;
-  const data = await plexJson(server, path);
+  const data = await plexJson(server, path, signal);
   const rawRows = (data.MediaContainer?.Metadata || []).filter(m => m.type === 'episode');
   const rows = type === 'show' && rawRows.some(m => Number(m.parentIndex) > 0)
     ? rawRows.filter(m => Number(m.parentIndex) !== 0)
@@ -254,16 +252,16 @@ export async function getEpisodesForContainer(server, ratingKey, type, addedBy, 
   return out;
 }
 
-export async function getNextEpisodeDescriptor(server, currentMedia, addedBy) {
+export async function getNextEpisodeDescriptor(server, currentMedia, addedBy, signal) {
   if (!server || !currentMedia || currentMedia.type !== 'episode' || !currentMedia.ratingKey) return null;
   try {
-    const meta = await getMetadata(server, currentMedia.ratingKey);
+    const meta = await getMetadata(server, currentMedia.ratingKey, signal);
     const parentKey = meta?.grandparentRatingKey || meta?.parentRatingKey;
     if (!parentKey) return null;
     const path = meta.grandparentRatingKey
       ? `/library/metadata/${parentKey}/allLeaves${EPISODE_LIST_QUERY}`
       : `/library/metadata/${parentKey}/children${EPISODE_LIST_QUERY}`;
-    const data = await plexJson(server, path);
+    const data = await plexJson(server, path, signal);
     const excludeSpecials = Number(meta.parentIndex) > 0;
     const rows = (data.MediaContainer?.Metadata || []).filter(
       r => r.type === 'episode' && (!excludeSpecials || Number(r.parentIndex) !== 0),
@@ -282,7 +280,7 @@ export function directPartUrl(server, partKey) {
   return `${server.conn.uri}${partKey}?download=1&X-Plex-Token=${encodeURIComponent(server.accessToken)}`;
 }
 
-export async function resolveMediaForViewer(servers, descriptor) {
+export async function resolveMediaForViewer(servers, descriptor, signal) {
   if (!descriptor || !servers.length) return null;
   const origin = servers.find(s => s.machineId === descriptor.originMachineId);
   const pack = (server, meta) => {
@@ -294,7 +292,7 @@ export async function resolveMediaForViewer(servers, descriptor) {
   };
   if (origin) {
     try {
-      const meta = await getMetadata(origin, descriptor.ratingKey);
+      const meta = await getMetadata(origin, descriptor.ratingKey, signal);
       const resolved = pack(origin, meta);
       if (resolved) return resolved;
     } catch {}
@@ -303,13 +301,13 @@ export async function resolveMediaForViewer(servers, descriptor) {
   if (!others.length) return null;
   const findOnServer = async (server, guid) => {
     try {
-      const data = await plexJson(server, `/library/all?guid=${encodeURIComponent(guid)}`);
+      const data = await plexJson(server, `/library/all?guid=${encodeURIComponent(guid)}`, signal);
       const match = (data.MediaContainer?.Metadata || []).find(m =>
         (m.Media || []).some(med => med.Part?.length === 1 && med.Part[0]?.accessible !== false) &&
         Math.abs((Number(m.duration) || 0) - descriptor.durationMs) <= 2000
       );
       if (!match) return null;
-      const full = await getMetadata(server, match.ratingKey);
+      const full = await getMetadata(server, match.ratingKey, signal);
       return pack(server, full || match);
     } catch {
       return null;
@@ -338,7 +336,7 @@ export function createPlexLibraryAdapter(getServers) {
   const artCache = new Map();
   const findServer = id => {
     const list = getServers();
-    return (id && list.find(s => s.machineId === id)) || list.find(s => s.owned) || list[0] || null;
+    return id ? list.find(s => s.machineId === id) : list.find(s => s.owned) || list[0] || null;
   };
   const cacheArt = (serverId, id, paths) => {
     const k = `${serverId}:${id}`;
@@ -463,7 +461,7 @@ export function createPlexLibraryAdapter(getServers) {
     if (action === 'library.browse') {
       if (!params.section && !params.parent) {
         const all = await Promise.all(servers.map(async s => {
-          const secs = await getSections(s).catch(() => []);
+          const secs = await getSections(s, signal).catch(() => []);
           return secs.map(d => ({
             id: String(d.key),
             type: 'section',
