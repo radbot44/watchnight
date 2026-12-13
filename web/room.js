@@ -288,6 +288,10 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
 
   return {
     getState: () => state,
+    serverNow: () => {
+      const t = clock.read();
+      return t.valid ? t.serverTime : undefined;
+    },
     expectedPosition,
     initialPosition() {
       const exp = expectedPosition();
@@ -311,8 +315,14 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       send({ type: 'stream', available: false });
       onError?.(msg);
     },
-    notifyEnded() {
-      if (state?.mediaVersion) send({ type: 'ended', mediaVersion: state.mediaVersion });
+    notifyEnded(nextEpisode = null) {
+      if (state?.mediaVersion) {
+        send({
+          type: 'ended',
+          mediaVersion: state.mediaVersion,
+          ...(nextEpisode ? { nextEpisode } : {}),
+        });
+      }
     },
     async resumeFromGesture() {
       watchPlayer.unlockAudio();

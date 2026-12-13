@@ -13,12 +13,13 @@ import {
 
 const EMPTY_TTL_MS = 6 * 3600_000;
 const HEARTBEAT_MS = 4_000;
+const ENDING_COUNTDOWN_MS = 10_000;
 const MAX_QUEUE = 100;
 const MAX_HISTORY = 150;
 const MEDIA_KEYS = [
   'guid', 'extraGuids', 'originMachineId', 'ratingKey', 'partKey', 'partSize',
   'container', 'videoCodec', 'audioCodec', 'width', 'height', 'bitrateKbps',
-  'title', 'subtitle', 'grandparentTitle', 'parentTitle', 'index',
+  'title', 'subtitle', 'summary', 'grandparentTitle', 'parentTitle', 'index',
   'type', 'thumb', 'year', 'durationMs', 'addedBy',
 ];
 const SECRET_RE = /(https?:\/\/|x-plex-token|token=)/i;
@@ -40,7 +41,8 @@ function sanitizeMedia(raw, addedBy) {
       const n = Number(v);
       if (Number.isFinite(n) && n >= 0) out[key] = key === 'index' ? Math.floor(n) : n;
     } else {
-      const s = safeStr(v, ['title', 'subtitle', 'grandparentTitle', 'parentTitle'].includes(key) ? 180 : 160);
+      const maxLen = key === 'summary' ? 360 : ['title', 'subtitle', 'grandparentTitle', 'parentTitle'].includes(key) ? 180 : 160;
+      const s = safeStr(v, maxLen);
       if (s) out[key] = s;
     }
   }
@@ -77,6 +79,8 @@ export class RoomDurableObject extends DurableObject {
     this.clockEpoch = crypto.randomUUID();
     this.sockets = new Map();
     this.heartbeatTimer = null;
+    this.ending = null;
+    this.endingTimer = null;
     this.roomId = null;
     this.room = null;
     this.creatorName = 'Host';
@@ -213,9 +217,51 @@ export class RoomDurableObject extends DurableObject {
     }
   }
 
+  clearEnding() {
+    if (this.endingTimer) {
+      clearTimeout(this.endingTimer);
+      this.endingTimer = null;
+    }
+    this.ending = null;
+  }
+
+  syncEndingWithQueue() {
+    if (!this.ending || (this.ending.state !== 'countdown' && this.ending.state !== 'upNext')) return;
+    const nextQueued = this.queue[0] ? decorateQueueItem(this.queue[0], { source: 'queue' }) : null;
+    if (!nextQueued) {
+      if (this.endingTimer) { clearTimeout(this.endingTimer); this.endingTimer = null; }
+      this.ending = { state: 'finished', completed: this.ending.completed, next: null };
+    } else if (this.ending.next?.id !== nextQueued.id) {
+      this.ending = { ...this.ending, next: nextQueued };
+    }
+  }
+
+  scheduleEndingCountdown(durationMs = ENDING_COUNTDOWN_MS) {
+    if (this.endingTimer) clearTimeout(this.endingTimer);
+    this.endingTimer = setTimeout(async () => {
+      this.endingTimer = null;
+      if (!this.room || this.room.closed || this.ending?.state !== 'countdown') return;
+      let started = false;
+      await this.coordinator.step(this.room, room => {
+        if (this.ending?.state !== 'countdown') return;
+        const next = this.queue.shift() || null;
+        this.clearEnding();
+        if (next) {
+          this.queueRevision++;
+          this.loadMediaInStep(room, next, next.position || 0);
+          started = true;
+        } else {
+          room.revision++;
+        }
+      });
+      if (started) await this.save();
+    }, durationMs);
+  }
+
   async alarm() {
     if (this.sockets.size === 0) {
       this.syncHeartbeat();
+      this.clearEnding();
       if (this.room) this.coordinator.delete(this.room.roomId);
       this.room = null;
       this.queue = [];
@@ -254,6 +300,7 @@ export class RoomDurableObject extends DurableObject {
   }
 
   loadMediaInStep(room, media, startPosition = 0) {
+    if (media) this.clearEnding();
     const now = this.clock.now();
     room.media = media;
     room.mediaVersion = crypto.randomUUID();
@@ -306,6 +353,14 @@ export class RoomDurableObject extends DurableObject {
       allHosts: this.allHosts,
       autoplay: { enabled: this.autoplay },
       hasNext: this.queue.length > 0,
+      ending: this.ending
+        ? {
+            state: this.ending.state,
+            completed: this.ending.completed || null,
+            next: this.ending.next || null,
+            ...(this.ending.countdown ? { countdown: this.ending.countdown } : {}),
+          }
+        : null,
       queue: queueDecorated,
       history: historyDecorated,
       queueSummary: {
@@ -521,18 +576,44 @@ export class RoomDurableObject extends DurableObject {
       }
 
       if (msg.type === 'ended') {
-        let advanced = false;
+        let ended = false;
+        let shouldCountdown = false;
         await this.coordinator.step(this.room, room => {
           if (!room.media || room.mediaVersion !== msg.mediaVersion || room.state.paused) return;
           const pos = timelinePosition(room, this.clock.now());
           if (pos < (room.media.duration || 0) - 3) return;
           this.pushHistory(room.media, 'completed', room.media.duration);
-          const next = this.autoplay ? (this.queue.shift() || null) : null;
+          const completed = decorateQueueItem(this.history[0], { entryId: this.history[0].id });
+          const nextQueued = this.queue[0] ? decorateQueueItem(this.queue[0], { source: 'queue' }) : null;
+          const offered = !nextQueued && msg.nextEpisode ? sanitizeMedia(msg.nextEpisode, actor.name) : null;
           this.queueRevision++;
-          this.loadMediaInStep(room, next);
-          advanced = true;
+          this.clearEnding();
+          this.loadMediaInStep(room, null);
+          const now = this.clock.now();
+          if (nextQueued && this.autoplay) {
+            this.ending = {
+              state: 'countdown',
+              completed,
+              next: nextQueued,
+              countdown: { endsAt: now + ENDING_COUNTDOWN_MS, durationMs: ENDING_COUNTDOWN_MS },
+            };
+            shouldCountdown = true;
+          } else if (nextQueued) {
+            this.ending = { state: 'upNext', completed, next: nextQueued };
+          } else if (offered) {
+            this.ending = {
+              state: 'offer',
+              completed,
+              next: decorateQueueItem(offered, { source: 'offer' }),
+              offerItem: offered,
+            };
+          } else {
+            this.ending = { state: 'finished', completed, next: null };
+          }
+          ended = true;
         });
-        if (advanced) await this.save();
+        if (shouldCountdown) this.scheduleEndingCountdown(ENDING_COUNTDOWN_MS);
+        if (ended) await this.save();
         return;
       }
 
@@ -593,10 +674,91 @@ export class RoomDurableObject extends DurableObject {
           }
           this.autoplay = Boolean(args.enabled);
           await this.coordinator.step(this.room, room => {
+            if (!this.autoplay && this.ending?.state === 'countdown') {
+              if (this.endingTimer) { clearTimeout(this.endingTimer); this.endingTimer = null; }
+              this.ending = { state: 'upNext', completed: this.ending.completed, next: this.ending.next };
+            }
             room.revision++;
           });
           await this.save();
           replyOk({ autoplay: this.autoplay });
+          return;
+        }
+        if (action === 'media.autoplay.cancel') {
+          if (!Policy.allowed(this.room, actor.userId, 'autoplay')) {
+            replyErr('Auto-play is unavailable for your role.', 403);
+            return;
+          }
+          if (this.ending?.state === 'countdown') {
+            await this.coordinator.step(this.room, room => {
+              if (this.endingTimer) { clearTimeout(this.endingTimer); this.endingTimer = null; }
+              this.ending = { state: 'upNext', completed: this.ending.completed, next: this.ending.next };
+              room.revision++;
+            });
+          }
+          replyOk();
+          return;
+        }
+        if (action === 'queue.offer.start') {
+          if (!Policy.allowed(this.room, actor.userId, 'addQueue') || !Policy.allowed(this.room, actor.userId, 'playPause')) {
+            replyErr('Starting continuation requires queue and playback permissions.', 403);
+            return;
+          }
+          if (this.ending?.state !== 'offer' || !this.ending.offerItem) {
+            replyErr('No next episode is available.', 404);
+            return;
+          }
+          const nextItem = this.ending.offerItem;
+          await this.coordinator.step(this.room, room => {
+            this.queueRevision++;
+            this.loadMediaInStep(room, nextItem, 0);
+          });
+          await this.save();
+          replyOk({ queueRevision: this.queueRevision });
+          return;
+        }
+        if (action === 'queue.addBulk') {
+          if (!Policy.allowed(this.room, actor.userId, 'addQueue')) {
+            replyErr('Room queue permission required.', 403);
+            return;
+          }
+          const rawItems = Array.isArray(args.items) ? args.items : [];
+          const valid = [];
+          for (const raw of rawItems) {
+            if (valid.length >= MAX_QUEUE + 1) break;
+            const item = sanitizeMedia(raw, actor.name);
+            if (item) valid.push(item);
+          }
+          if (!valid.length) { replyErr('No playable items found.', 400); return; }
+          let added = 0;
+          let truncated = false;
+          let err = '';
+          await this.coordinator.step(this.room, room => {
+            const list = [...valid];
+            if (!room.media && list.length) {
+              const first = list.shift();
+              this.loadMediaInStep(room, first, 0);
+              added++;
+            }
+            const space = Math.max(0, MAX_QUEUE - this.queue.length);
+            if (list.length > 0 && space === 0 && added === 0) {
+              err = `Queue limit reached (maximum ${MAX_QUEUE} upcoming items).`;
+              return;
+            }
+            const toPush = list.slice(0, space);
+            if (toPush.length < list.length) truncated = true;
+            if (toPush.length) {
+              this.queue.push(...toPush);
+              added += toPush.length;
+            }
+            if (added > 0) {
+              this.queueRevision++;
+              room.revision++;
+            }
+          });
+          if (err) { replyErr(err, 400); return; }
+          await this.save();
+          replyOk({ added, truncated, queueRevision: this.queueRevision });
           return;
         }
         if (action === 'queue.add' || action === 'queue.playNow') {
@@ -713,6 +875,7 @@ export class RoomDurableObject extends DurableObject {
               const qIdx = this.queue.findIndex(x => x.id === id);
               if (qIdx >= 0) {
                 this.queue.splice(qIdx, 1);
+                this.syncEndingWithQueue();
                 this.queueRevision++;
                 room.revision++;
                 return;
@@ -743,6 +906,7 @@ export class RoomDurableObject extends DurableObject {
           if (revErr) { replyErr(revErr, 409); return; }
           await this.coordinator.step(this.room, room => {
             this.queue = [];
+            this.syncEndingWithQueue();
             this.queueRevision++;
             room.revision++;
           });

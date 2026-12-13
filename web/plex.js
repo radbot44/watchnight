@@ -218,6 +218,7 @@ export function buildMediaDescriptor(server, meta, addedBy) {
     bitrateKbps: Number(media.bitrate) || 0,
     title: meta.title || 'Untitled',
     subtitle,
+    summary: meta.summary || undefined,
     grandparentTitle: meta.grandparentTitle || undefined,
     parentTitle: meta.parentTitle || undefined,
     index: Number.isInteger(meta.index) ? meta.index : undefined,
@@ -229,6 +230,44 @@ export function buildMediaDescriptor(server, meta, addedBy) {
     subtitleTracks,
     addedBy,
   };
+}
+
+export async function getEpisodesForContainer(server, ratingKey, type, addedBy, limit = 100) {
+  const path = type === 'season'
+    ? `/library/metadata/${ratingKey}/children`
+    : `/library/metadata/${ratingKey}/allLeaves`;
+  const data = await plexJson(server, path);
+  const rows = (data.MediaContainer?.Metadata || []).filter(m => m.type === 'episode');
+  const out = [];
+  for (const row of rows) {
+    if (out.length >= limit) break;
+    if (!pickMedia(row)) continue;
+    try {
+      out.push(buildMediaDescriptor(server, row, addedBy));
+    } catch {}
+  }
+  return out;
+}
+
+export async function getNextEpisodeDescriptor(server, currentMedia, addedBy) {
+  if (!server || !currentMedia || currentMedia.type !== 'episode' || !currentMedia.ratingKey) return null;
+  try {
+    const meta = await getMetadata(server, currentMedia.ratingKey);
+    const parentKey = meta?.grandparentRatingKey || meta?.parentRatingKey;
+    if (!parentKey) return null;
+    const path = meta.grandparentRatingKey
+      ? `/library/metadata/${parentKey}/allLeaves`
+      : `/library/metadata/${parentKey}/children`;
+    const data = await plexJson(server, path);
+    const rows = (data.MediaContainer?.Metadata || []).filter(m => m.type === 'episode');
+    const idx = rows.findIndex(r => String(r.ratingKey) === String(currentMedia.ratingKey));
+    if (idx < 0 || idx + 1 >= rows.length) return null;
+    const nextRow = rows[idx + 1];
+    if (!pickMedia(nextRow)) return null;
+    return buildMediaDescriptor(server, nextRow, addedBy);
+  } catch {
+    return null;
+  }
 }
 
 export function directPartUrl(server, partKey) {

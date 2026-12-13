@@ -70,6 +70,7 @@ const cssBundle = [
   'styles/dialogs.css',
   'styles/transport-bar.css',
   'styles/player.css',
+  'styles/ending.css',
   'styles/tracks-menu.css',
   'styles/popover.css',
   'styles/room.css',

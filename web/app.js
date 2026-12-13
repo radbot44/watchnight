@@ -3,14 +3,16 @@ import { icon, volumeName } from '/icons.js';
 import * as uburoomControls from '/watch-controls.js';
 import * as uburoomPlayback from '/playback-policy.js';
 import * as uburoomPlayerUI from '/watch-player-ui.js';
+import * as uburoomPopover from '/watch-popover.js';
 import * as uburoomQueueUI from '/watch-queue-ui.js';
 import * as uburoomShare from '/watch-share.js';
 import { formatSubtitleOffset, normalizeSubtitleOffset, parseSubtitleText, uburoomSubtitles } from '/watch-subtitles.js';
 import { mount as mountLibrary } from '/watch-library.js';
 import { mount as mountSidebar } from '/watch-sidebar.js';
 import {
-  buildMediaDescriptor, createPlexLibraryAdapter, discoverServers, getMetadata,
-  getStoredAuth, resolveMediaForViewer, signInWithPlex, signOutPlex,
+  buildMediaDescriptor, createPlexLibraryAdapter, discoverServers, getEpisodesForContainer,
+  getMetadata, getNextEpisodeDescriptor, getStoredAuth, resolveMediaForViewer,
+  signInWithPlex, signOutPlex,
 } from './plex.js';
 import { QUALITIES, SUPPORTS_WEBCODECS, createWatchPlayer } from './player.js';
 import { createRoomClient } from './room.js';
@@ -174,7 +176,25 @@ const watchPlayer = createWatchPlayer({
     renderTransport();
     playerUI.render();
   },
-  onEnded: () => roomClient?.notifyEnded(),
+  onEnded: () => {
+    const st = roomClient?.getState();
+    const endedVersion = st?.mediaVersion;
+    if (!st?.media || !endedVersion) return;
+    if (!st.hasNext && st.media.type === 'episode') {
+      const server = plexAdapter.findServer(st.media.originMachineId);
+      if (server) {
+        const lookup = getNextEpisodeDescriptor(server, st.media, auth.user?.name || 'Viewer').catch(() => null);
+        const timeout = new Promise(resolve => setTimeout(() => resolve(null), 1500));
+        void Promise.race([lookup, timeout]).then(nextEp => {
+          if (roomClient?.getState()?.mediaVersion === endedVersion) {
+            roomClient.notifyEnded(nextEp);
+          }
+        });
+        return;
+      }
+    }
+    roomClient?.notifyEnded();
+  },
 });
 watchPlayer.setVolume(prefs.volume / 100, prefs.muted);
 
@@ -291,6 +311,7 @@ const library = mountLibrary($('library-content'), {
   },
   close: () => {},
   addToQueue: async item => { await enqueueLibraryItem(item, false); },
+  addBulkToQueue: async (item, btn) => { await enqueueBulkLibraryItem(item, btn); },
   getPlayer: () => {
     const st = roomClient?.getState();
     const signedIn = Boolean(auth.token && auth.user);
@@ -692,10 +713,13 @@ function renderMediaInfo() {
 function renderTransport() {
   const st = roomClient?.getState();
   const hasMedia = Boolean(st?.media);
+  const endingActive = Boolean(currentRoomId && !hasMedia && st?.ending);
   const canPlay = Boolean(st?.you?.canPlayback && hasMedia);
   const paused = !hasMedia || st.state?.paused !== false;
-  document.body.classList.toggle('idle-player', !hasMedia);
-  $('empty-stage').hidden = hasMedia;
+  document.body.classList.toggle('idle-player', !hasMedia && !endingActive);
+  $('stage').classList.toggle('ending-active', endingActive);
+  $('ending-stage').hidden = !endingActive;
+  $('empty-stage').hidden = hasMedia || endingActive || !currentRoomId;
   $('stage').classList.toggle('paused', paused);
   setBtn($('player-play'), paused ? 'play' : 'pause');
   $('player-play').title = $('player-play').ariaLabel = paused ? 'Play' : 'Pause';
@@ -869,6 +893,300 @@ function renderRoomState(st) {
 
   queueUI.render(st.queueSummary);
   syncQueueEmptyActions(Boolean(auth.token && auth.user), true);
+  renderEnding(st);
+}
+
+let endingTicker = null;
+let endingArtController = null;
+const endingArtUrls = new Map();
+
+function stopEndingTicker() {
+  if (endingTicker) {
+    cancelAnimationFrame(endingTicker);
+    endingTicker = null;
+  }
+}
+
+function initEndingStage() {
+  const container = $('ending-stage');
+  if (!container) return;
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'ending-backdrop';
+  backdrop.className = 'ending-backdrop';
+  backdrop.setAttribute('aria-hidden', 'true');
+
+  const header = document.createElement('div');
+  header.id = 'ending-header';
+  header.className = 'ending-header';
+
+  const playWrap = document.createElement('div');
+  playWrap.className = 'ending-play-wrap';
+  const playBtn = document.createElement('button');
+  playBtn.id = 'ending-play';
+  playBtn.className = 'ending-center-play';
+  playBtn.type = 'button';
+  playBtn.setAttribute('aria-label', 'Play');
+
+  const ring = document.createElementNS(SVG_NS, 'svg');
+  ring.setAttribute('class', 'ending-ring');
+  ring.setAttribute('viewBox', '0 0 72 72');
+  ring.setAttribute('aria-hidden', 'true');
+  const track = document.createElementNS(SVG_NS, 'circle');
+  track.setAttribute('class', 'ending-ring-track');
+  track.setAttribute('cx', '36');
+  track.setAttribute('cy', '36');
+  track.setAttribute('r', '34.25');
+  const progress = document.createElementNS(SVG_NS, 'circle');
+  progress.setAttribute('id', 'ending-ring-progress');
+  progress.setAttribute('class', 'ending-ring-progress');
+  progress.setAttribute('cx', '36');
+  progress.setAttribute('cy', '36');
+  progress.setAttribute('r', '34.25');
+  ring.append(track, progress);
+
+  const playIcon = icon(document, 'play');
+  playIcon.setAttribute('class', 'ending-play-icon');
+  playBtn.append(ring, playIcon);
+  playWrap.append(playBtn);
+
+  const status = document.createElement('p');
+  status.id = 'ending-status';
+  status.className = 'ending-status';
+  status.setAttribute('role', 'status');
+
+  const body = document.createElement('div');
+  body.className = 'ending-body';
+
+  const kicker = document.createElement('div');
+  kicker.id = 'ending-kicker';
+  kicker.className = 'ending-kicker';
+
+  const title = document.createElement('h1');
+  title.id = 'ending-title';
+  title.className = 'ending-title';
+
+  const subtitle = document.createElement('p');
+  subtitle.id = 'ending-subtitle';
+  subtitle.className = 'ending-subtitle';
+
+  const summary = document.createElement('p');
+  summary.id = 'ending-summary';
+  summary.className = 'ending-summary';
+
+  const actions = document.createElement('div');
+  actions.className = 'ending-actions';
+
+  const startNowBtn = document.createElement('button');
+  startNowBtn.id = 'ending-start-now';
+  startNowBtn.className = 'primary ending-secondary-primary';
+  startNowBtn.type = 'button';
+  startNowBtn.append(icon(document, 'play'), document.createTextNode('Start now'));
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'ending-cancel';
+  cancelBtn.className = 'quiet';
+  cancelBtn.type = 'button';
+  cancelBtn.textContent = 'Cancel';
+
+  const watchAgainBtn = document.createElement('button');
+  watchAgainBtn.id = 'ending-watch-again';
+  watchAgainBtn.className = 'quiet';
+  watchAgainBtn.type = 'button';
+  watchAgainBtn.append(icon(document, 'refresh'), document.createTextNode('Watch again'));
+
+  const browseBtn = document.createElement('button');
+  browseBtn.id = 'ending-browse';
+  browseBtn.className = 'quiet';
+  browseBtn.type = 'button';
+  browseBtn.append(icon(document, 'clapperboard'), document.createTextNode('Browse media'));
+  browseBtn.addEventListener('click', focusLibrary);
+
+  actions.append(startNowBtn, cancelBtn, watchAgainBtn, browseBtn);
+  body.append(kicker, title, subtitle, summary, actions);
+  container.replaceChildren(backdrop, header, playWrap, status, body);
+
+  playBtn.onclick = () => {
+    const ending = roomClient?.getState()?.ending;
+    if (!ending) return;
+    watchPlayer.unlockAudio();
+    const p =
+      ending.state === 'countdown' || ending.state === 'upNext'
+        ? roomClient.requestCommand('media.next')
+        : ending.state === 'offer' && ending.next
+          ? roomClient.requestCommand('queue.offer.start')
+          : ending.state === 'finished' && ending.completed
+            ? roomClient.requestCommand('queue.history.replay', { entryId: ending.completed.entryId, resume: false })
+            : Promise.resolve();
+    p.catch(err => showRoomStatus(err.message));
+  };
+  startNowBtn.onclick = () => {
+    watchPlayer.unlockAudio();
+    roomClient?.requestCommand('queue.offer.start').catch(err => showRoomStatus(err.message));
+  };
+  cancelBtn.onclick = () => {
+    roomClient?.requestCommand('media.autoplay.cancel').catch(err => showRoomStatus(err.message));
+  };
+  watchAgainBtn.onclick = () => {
+    const completed = roomClient?.getState()?.ending?.completed;
+    if (!completed) return;
+    watchPlayer.unlockAudio();
+    roomClient?.requestCommand('queue.history.replay', { entryId: completed.entryId, resume: false })
+      .catch(err => showRoomStatus(err.message));
+  };
+}
+
+function renderEnding(st) {
+  const ending = st?.ending;
+  if (!ending || st?.media) {
+    stopEndingTicker();
+    return;
+  }
+
+  const artItem = ending.next || ending.completed;
+  const artMediaId = artItem?.mediaId || artItem?.ratingKey;
+  const artServerId = artItem?.serverId || artItem?.originMachineId || '';
+  const artType = artItem?.type || 'movie';
+  const artKey = artMediaId ? `${artServerId}:${artMediaId}:${artType}` : '';
+  const backdrop = $('ending-backdrop');
+  if (backdrop && backdrop.dataset.artKey !== artKey) {
+    backdrop.dataset.artKey = artKey;
+    if (!artKey) {
+      backdrop.style.backgroundImage = '';
+    } else if (endingArtUrls.has(artKey)) {
+      backdrop.style.backgroundImage = `url(${endingArtUrls.get(artKey)})`;
+    } else {
+      backdrop.style.backgroundImage = '';
+      endingArtController?.abort();
+      const controller = new AbortController();
+      endingArtController = controller;
+      const params = new URLSearchParams({
+        item: String(artMediaId),
+        kind: 'poster',
+        type: artType,
+        ...(artServerId ? { server: artServerId } : {}),
+      });
+      queueArtwork(`/api/watch/library/art?${params}`, controller.signal)
+        .then(blob => {
+          if (controller.signal.aborted || !blob) return;
+          const url = URL.createObjectURL(blob);
+          endingArtUrls.set(artKey, url);
+          while (endingArtUrls.size > 24) {
+            const first = endingArtUrls.keys().next().value;
+            URL.revokeObjectURL(endingArtUrls.get(first));
+            endingArtUrls.delete(first);
+          }
+          if (backdrop.dataset.artKey === artKey) {
+            backdrop.style.backgroundImage = `url(${url})`;
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  const header = $('ending-header');
+  if (header) {
+    if (ending.completed && ending.next) {
+      header.hidden = false;
+      const sub = ending.completed.subtitle ? ` (${ending.completed.subtitle})` : '';
+      header.textContent = `Last played: ${ending.completed.title}${sub}`;
+    } else {
+      header.hidden = true;
+      header.textContent = '';
+    }
+  }
+
+  const isSecondary = ending.next?.source === 'offer';
+  const canPlay = ending.state === 'offer'
+    ? Boolean(st.you?.canQueue && st.you?.canPlayback)
+    : Boolean(st.you?.canPlayback || st.you?.canChooseMedia);
+  const playBtn = $('ending-play');
+  if (playBtn) {
+    playBtn.hidden = false;
+    playBtn.classList.toggle('is-secondary', isSecondary);
+    playBtn.disabled = !canPlay;
+  }
+
+  const status = $('ending-status');
+  if (status) {
+    status.textContent = !canPlay
+      ? (ending.state === 'offer'
+          ? 'Starting continuation requires permission to add to queue and play.'
+          : 'Playing next requires playback permission.')
+      : '';
+  }
+
+  const displayItem = ending.next || ending.completed;
+  $('ending-title').textContent = displayItem?.title || '';
+  $('ending-subtitle').textContent = displayItem?.subtitle || '';
+  const summary = $('ending-summary');
+  summary.textContent = ending.next?.summary || '';
+  summary.hidden = !ending.next?.summary;
+
+  const kicker = $('ending-kicker');
+  kicker.classList.toggle('is-secondary', isSecondary);
+  if (ending.state === 'upNext') kicker.textContent = 'Up next';
+  else if (ending.state === 'offer') kicker.textContent = 'Next episode';
+  else if (ending.state === 'finished') kicker.textContent = 'Just ended';
+
+  const ring = $('ending-stage')?.querySelector('.ending-ring');
+  if (ring) ring.hidden = ending.state !== 'countdown';
+
+  $('ending-start-now').hidden = ending.state !== 'offer' || !Boolean(st.you?.canQueue && st.you?.canPlayback);
+  $('ending-cancel').hidden = ending.state !== 'countdown' || !Boolean(st.you?.canAutoplay);
+  $('ending-watch-again').hidden = !ending.completed || !Boolean(st.you?.canPlayback || st.you?.canChooseMedia);
+  $('ending-browse').hidden = false;
+
+  if (ending.state === 'countdown' && ending.countdown) {
+    const updateCountdown = () => {
+      const liveEnding = roomClient?.getState()?.ending;
+      if (!liveEnding || liveEnding.state !== 'countdown' || !liveEnding.countdown) {
+        endingTicker = null;
+        return;
+      }
+      const now = roomClient?.serverNow() ?? Date.now();
+      const remaining = Math.max(0, liveEnding.countdown.endsAt - now);
+      const fraction = Math.max(0, Math.min(1, remaining / (liveEnding.countdown.durationMs || 10000)));
+      const seconds = Math.max(0, Math.ceil(remaining / 1000));
+      const kickerEl = $('ending-kicker');
+      if (kickerEl) kickerEl.textContent = `Up next in ${seconds}s`;
+      const progressEl = $('ending-ring-progress');
+      if (progressEl) {
+        progressEl.style.strokeDashoffset = String(215.199 * (1 - fraction));
+      }
+      endingTicker = requestAnimationFrame(updateCountdown);
+    };
+    if (!endingTicker) endingTicker = requestAnimationFrame(updateCountdown);
+  } else {
+    stopEndingTicker();
+  }
+}
+
+initEndingStage();
+
+async function enqueueBulkLibraryItem(item, btn) {
+  const server = plexAdapter.findServer(item.serverId);
+  if (!server) return;
+  const rawId = String(item.id).split(':')[0];
+  if (btn) uburoomControls.busy(btn, true);
+  if (btn) uburoomPopover.show(btn, { text: 'Adding…', state: 'loading' });
+  try {
+    const items = await getEpisodesForContainer(server, rawId, item.type, auth.user?.name || 'Viewer');
+    if (!items.length) throw new Error('No playable episodes found.');
+    await ensureActiveRoom();
+    const res = await roomClient.requestCommand('queue.addBulk', { items });
+    const count = Number(res?.added) || items.length;
+    const msg = res?.truncated
+      ? `Added ${count} episodes (queue limit reached).`
+      : `Added ${count} ${count === 1 ? 'episode' : 'episodes'} to queue.`;
+    if (btn) uburoomPopover.show(btn, { text: msg, state: 'success' });
+  } catch (err) {
+    const msg = err?.message || 'Could not add to queue.';
+    if (btn) uburoomPopover.show(btn, { text: msg, state: 'error' });
+    else showRoomStatus(msg);
+  } finally {
+    if (btn) uburoomControls.busy(btn, false);
+  }
 }
 
 function focusLibrary() {
@@ -1040,6 +1358,7 @@ function initPlexServers() {
 
 function teardownRoom({ renderOutside = true } = {}) {
   if (pipWindow) { try { pipWindow.close(); } catch {} pipWindow = null; }
+  stopEndingTicker();
   rejectRoomReady(new Error('Left room.'));
   playerUI.reset();
   const shareEl = $('room-share-dialog');
@@ -1059,6 +1378,8 @@ function teardownRoom({ renderOutside = true } = {}) {
   showRoomStatus('');
   $('room-reconnect').hidden = true;
   $('stage-lobby').hidden = false;
+  $('stage').classList.remove('ending-active');
+  $('ending-stage').hidden = true;
   $('empty-stage').hidden = true;
   if (renderOutside) renderOutsideRoomPanels();
 }
