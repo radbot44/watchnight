@@ -224,6 +224,46 @@
     text-decoration: underline;
     text-underline-offset: var(--space-2);
   }
+  .wn-lobby-uburoom {
+    display: grid;
+    grid-template-columns: var(--space-18) minmax(0, 1fr);
+    gap: var(--space-10);
+    align-items: start;
+    margin-top: var(--space-2);
+    padding: var(--space-10) var(--space-12);
+    border-radius: var(--radius-10);
+    background: color-mix(in srgb, var(--elevated) 65%, transparent);
+    border: var(--space-1) solid var(--border);
+    font-size: var(--font-size-12);
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  .wn-lobby-uburoom-mark {
+    width: var(--space-18);
+    height: auto;
+    aspect-ratio: 298.99 / 249.1061;
+    display: block;
+    color: var(--text);
+    margin-top: var(--space-2);
+  }
+  .wn-lobby-uburoom p {
+    margin: 0;
+  }
+  .wn-lobby-uburoom strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .wn-lobby-uburoom a {
+    color: var(--text);
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: var(--muted);
+    text-underline-offset: var(--space-2);
+  }
+  .wn-lobby-uburoom a:hover {
+    color: var(--accent-text);
+    text-decoration-color: currentColor;
+  }
 
   .wn-room-empty {
     margin: 0;
