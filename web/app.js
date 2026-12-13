@@ -18,7 +18,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const PREFS_KEY = 'watchnight.playerPrefs';
 const PHONE_MQ = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 700px)');
 const SINGLE_COL_MQ = matchMedia('(max-width: 1100px)');
-const $ = id => document.getElementById(id);
+let pipWindow = null;
+const $ = id => document.getElementById(id) || pipWindow?.document?.getElementById(id);
 
 const DEFAULT_PREFS = {
   volume: 100,
@@ -89,7 +90,8 @@ function fmtTime(sec) {
 
 function parseRoomCode(input) {
   const s = String(input || '').trim();
-  const m = /\/r\/([a-z0-9]{6,16})/i.exec(s) || /^([a-z0-9]{6,16})$/i.exec(s);
+  const m = /\/r\/([23456789abcdefghijkmnpqrstuvwxyz]{6,16})(?:[/?#]|$)/i.exec(s)
+    || /^([23456789abcdefghijkmnpqrstuvwxyz]{6,16})$/i.exec(s);
   return m ? m[1].toLowerCase() : '';
 }
 
@@ -127,6 +129,8 @@ setBtn($('section-tab-media'), 'clapperboard', 'Media');
 const prefs = loadPrefs();
 let auth = getStoredAuth();
 let servers = [];
+let serversPromise = null;
+const serverWaiters = new Set();
 let roomClient = null;
 let currentRoomId = null;
 let pendingRoomId = parseRoomCode(location.pathname);
@@ -134,8 +138,8 @@ let activeSection = 'media';
 let resolveSeq = 0;
 let trackInfo = { audioTracks: [], subtitleTracks: [], selectedAudioId: null, selectedSubtitleId: null, format: 'ubuplayer', quality: 'direct' };
 let localSubFile = null;
+let mediaError = '';
 let scrubbing = false;
-let pipWindow = null;
 let seekFeedbackTimer = null;
 
 const plexAdapter = createPlexLibraryAdapter(() => servers);
@@ -152,10 +156,12 @@ const watchPlayer = createWatchPlayer({
     playerUI.render();
   },
   onError: msg => {
-    roomClient?.markMediaError(msg);
-    $('ready-status').textContent = msg || '';
+    mediaError = msg || '';
+    roomClient?.markMediaError(mediaError);
+    $('ready-status').textContent = mediaError;
   },
   onReady: () => {
+    mediaError = '';
     $('ready-status').textContent = '';
     showRoomStatus('');
     const st = roomClient?.getState();
@@ -184,7 +190,10 @@ captions = new uburoomSubtitles(
 function buildPlayerUIState() {
   const st = roomClient?.getState();
   const audio = trackInfo.audioTracks || [];
-  const subtitles = trackInfo.subtitleTracks || [];
+  const subtitles = [
+    ...(localSubFile ? [{ id: 'local', title: localSubFile.name, language: 'Local', available: true }] : []),
+    ...(trackInfo.subtitleTracks || []),
+  ];
   return {
     id: currentRoomId || '',
     epoch: st?.epoch,
@@ -192,7 +201,7 @@ function buildPlayerUIState() {
     mediaVersion: st?.mediaVersion || '',
     mediaUrl: st?.media ? 'plex' : '',
     canPlayback: Boolean(st?.you?.canPlayback),
-    capabilities: { seek: Boolean(st?.you?.canPlayback), chooseMedia: Boolean(st?.you?.canQueue) },
+    capabilities: { seek: Boolean(st?.you?.canPlayback), chooseMedia: Boolean(st?.you?.canChooseMedia) },
     quality: watchPlayer.getQuality(),
     format: watchPlayer.getLocalFile() ? 'local' : watchPlayer.getMode(),
     chapters: [],
@@ -248,9 +257,15 @@ const playerUI = uburoomPlayerUI.mount({
   captions,
 });
 
+function syncRoomLocation() {
+  const target = currentRoomId ? `/r/${currentRoomId}` : '/';
+  if (location.pathname !== target) history.replaceState(history.state, '', target);
+}
+
 const library = mountLibrary($('library-content'), {
   request: plexAdapter.request,
   artwork: plexAdapter.artwork,
+  syncRoomLocation,
   load: async (item, options) => {
     await enqueueLibraryItem(item, true, options);
     return { status: 'applied' };
@@ -268,7 +283,7 @@ const library = mountLibrary($('library-content'), {
       canManage: Boolean(st?.you?.canQueue),
       capabilities: {
         addQueue: Boolean(st?.you?.canQueue),
-        chooseMedia: Boolean(st?.you?.canQueue),
+        chooseMedia: Boolean(st?.you?.canChooseMedia),
       },
     };
   },
@@ -279,14 +294,21 @@ const shareDialog = uburoomShare.mount({
     if (action === 'room.share') {
       const url = currentRoomId ? `${location.origin}/r/${currentRoomId}` : location.href;
       return {
-        invite: { url, guestsAllowed: false, signInRequired: true },
+        invite: { url, guestsAllowed: true, signInRequired: true },
+        preview: { name: 'WatchNight' },
         configured: false,
       };
     }
     return {};
   },
-  share: async url => {
-    if (navigator.share) await navigator.share({ title: 'WatchNight', url });
+  share: async (invite, title = 'WatchNight', { copy = false } = {}) => {
+    const url = typeof invite === 'string' ? invite : invite?.url || '';
+    if (!url) return;
+    if (!copy && navigator.share) {
+      await navigator.share({ title, url });
+      return;
+    }
+    await navigator.clipboard?.writeText(url);
   },
   openLink: url => window.open(url, '_blank', 'noopener,noreferrer'),
   canNativeShare: Boolean(navigator.share),
@@ -323,12 +345,14 @@ function showRoomStatus(text) {
   el.hidden = !text;
 }
 
-function showSeekFeedback(text) {
+function showSeekFeedback(text, side = '') {
   const el = $('seek-feedback');
   clearTimeout(seekFeedbackTimer);
   el.textContent = text;
+  if (side) el.dataset.side = side;
+  else delete el.dataset.side;
   el.hidden = !text;
-  if (text) seekFeedbackTimer = setTimeout(() => { el.hidden = true; }, 900);
+  if (text) seekFeedbackTimer = setTimeout(() => { el.hidden = true; delete el.dataset.side; }, 900);
 }
 
 function applySubtitleAppearance() {
@@ -459,6 +483,10 @@ $('local-subtitle-input').onchange = async e => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
+  if (trackInfo.selectedSubtitleId) {
+    trackInfo.selectedSubtitleId = null;
+    watchPlayer.setSubtitleTrack(null, getTargetPos);
+  }
   localSubFile = file;
   $('local-subtitle-clear').hidden = false;
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
@@ -482,7 +510,9 @@ $('local-subtitle-clear').onclick = () => {
 
 function renderTrackControls() {
   const qSel = $('quality');
-  qSel.replaceChildren(...QUALITIES.map(q => new Option(q.label, q.id, false, q.id === watchPlayer.getQuality())));
+  const isLocal = Boolean(watchPlayer.getLocalFile());
+  qSel.replaceChildren(...QUALITIES.map(q => new Option(q.label, q.id, false, !isLocal && q.id === watchPlayer.getQuality())));
+  if (isLocal) qSel.selectedIndex = -1;
   qSel.disabled = !roomClient?.getState()?.media;
   const aSel = $('audio-track');
   const aList = trackInfo.audioTracks || [];
@@ -546,18 +576,18 @@ function renderTransport() {
   $('stage').classList.toggle('paused', paused);
   setBtn($('player-play'), paused ? 'play' : 'pause');
   $('player-play').title = $('player-play').ariaLabel = paused ? 'Play' : 'Pause';
-  $('player-play').disabled = !canPlay;
+  const blocked = $('stage').classList.contains('blocked');
+  $('player-play').disabled = !blocked && !canPlay;
   $('previous').disabled = !canPlay;
   $('seek-back').disabled = !canPlay;
   $('seek-forward').disabled = !canPlay;
-  $('next').disabled = !Boolean(st?.you?.canQueue && st?.queue?.length);
+  $('next').disabled = !Boolean(st?.you?.canChooseMedia && st?.queue?.length);
   $('timeline').disabled = !canPlay;
   $('player-mute').disabled = !hasMedia;
   $('player-volume').disabled = !hasMedia;
   const canPiP = Boolean(window.documentPictureInPicture?.requestWindow || (document.pictureInPictureEnabled && !watchPlayer.surface.isUbuPlayer()));
   $('pip').disabled = !hasMedia || !canPiP;
   $('pip').setAttribute('aria-pressed', String(Boolean(pipWindow || document.pictureInPictureElement)));
-  const blocked = $('stage').classList.contains('blocked');
   $('join-playback').hidden = !hasMedia || (!blocked && !canPlay);
   $('join-playback').disabled = !blocked && (!canPlay || Boolean(st?.waitingForReady));
   setBtn($('join-playback'), blocked || paused ? 'play' : 'pause');
@@ -570,11 +600,11 @@ function renderTransport() {
     $('details').textContent = st.media.subtitle || '';
     const count = st.viewers?.length || 0;
     $('viewers').textContent = count === 1 ? '1 watching' : `${count} watching`;
-    if (st.waitingForReady) $('ready-status').textContent = 'Syncing viewers…';
+    if (mediaError) $('ready-status').textContent = mediaError;
+    else if (st.readiness?.timedOut) $('ready-status').textContent = 'Press Play to start';
+    else if (st.waitingForReady) $('ready-status').textContent = 'Syncing viewers…';
     else if (blocked) $('ready-status').textContent = 'Press Play to join playback';
-    else if ($('ready-status').textContent === 'Syncing viewers…' || $('ready-status').textContent === 'Press Play to join playback') {
-      $('ready-status').textContent = '';
-    }
+    else $('ready-status').textContent = '';
   } else {
     $('title').textContent = 'Watch together';
     $('details').textContent = '';
@@ -584,12 +614,12 @@ function renderTransport() {
 }
 
 function posterForMedia(media) {
-  if (!media?.thumb || !servers.length) return '';
-  const srv = servers.find(s => s.machineId === media.originMachineId) || servers.find(s => s.owned) || servers[0];
+  if (!media?.thumb || !media.originMachineId || !servers.length) return '';
+  const srv = servers.find(s => s.machineId === media.originMachineId);
   return srv ? thumbUrl(srv, media.thumb, 120, 180) : '';
 }
 
-function buildQueueRow(item, { isCurrent = false, rank = 0, canRemove = false } = {}) {
+function buildQueueRow(item, { isCurrent = false, rank = 0, canRemove = false, canPlayNow = false } = {}) {
   const row = document.createElement('div');
   row.className = isCurrent ? 'queue-now-playing' : 'queue-entry';
 
@@ -601,6 +631,7 @@ function buildQueueRow(item, { isCurrent = false, rank = 0, canRemove = false } 
     img.src = src;
     img.alt = '';
     img.loading = 'lazy';
+    img.onerror = () => art.replaceChildren(icon(document, 'clapperboard'));
     art.append(img);
   } else {
     art.append(icon(document, 'clapperboard'));
@@ -620,17 +651,29 @@ function buildQueueRow(item, { isCurrent = false, rank = 0, canRemove = false } 
     r.textContent = `#${rank}`;
     top.append(r);
   }
-  if (canRemove) {
+  if (canPlayNow || canRemove) {
     const actions = document.createElement('div');
     actions.className = 'queue-entry-actions';
-    const rm = document.createElement('button');
-    rm.className = 'icon-button';
-    rm.type = 'button';
-    rm.title = 'Remove from queue';
-    rm.setAttribute('aria-label', 'Remove from queue');
-    setBtn(rm, 'close');
-    rm.onclick = () => roomClient?.sendCommand('queue.remove', { id: item.id });
-    actions.append(rm);
+    if (canPlayNow) {
+      const play = document.createElement('button');
+      play.className = 'icon-button';
+      play.type = 'button';
+      play.title = 'Play now';
+      play.setAttribute('aria-label', 'Play now');
+      setBtn(play, 'play');
+      play.onclick = () => roomClient?.sendCommand('queue.promote', { id: item.id });
+      actions.append(play);
+    }
+    if (canRemove) {
+      const rm = document.createElement('button');
+      rm.className = 'icon-button';
+      rm.type = 'button';
+      rm.title = 'Remove from queue';
+      rm.setAttribute('aria-label', 'Remove from queue');
+      setBtn(rm, 'close');
+      rm.onclick = () => roomClient?.sendCommand('queue.remove', { id: item.id });
+      actions.append(rm);
+    }
     top.append(actions);
   }
   row.append(top);
@@ -746,7 +789,11 @@ function renderRoomState(st) {
     const list = document.createElement('div');
     list.className = 'queue-list';
     if (st.media) list.append(buildQueueRow(st.media, { isCurrent: true }));
-    queue.forEach((item, idx) => list.append(buildQueueRow(item, { rank: idx + 1, canRemove: Boolean(st.you?.canQueue) })));
+    queue.forEach((item, idx) => list.append(buildQueueRow(item, {
+      rank: idx + 1,
+      canRemove: Boolean(st.you?.canQueue),
+      canPlayNow: Boolean(st.you?.canChooseMedia),
+    })));
     layout.append(list);
     qBody.replaceChildren(layout);
   }
@@ -771,9 +818,37 @@ async function enqueueLibraryItem(item, playNow, options) {
   });
 }
 
+function resetLocalFileUI() {
+  watchPlayer.resetLocalFile();
+  $('local-file-status').textContent = 'Streaming from Plex.';
+  $('local-file-clear').hidden = true;
+}
+
+function waitForServer(machineId) {
+  if (!auth.token) return Promise.resolve();
+  if (machineId && servers.some(s => s.machineId === machineId)) return Promise.resolve();
+  const p = initPlexServers();
+  if (!p) return Promise.resolve();
+  return new Promise(resolve => {
+    const check = () => {
+      if (machineId && servers.some(s => s.machineId === machineId)) {
+        serverWaiters.delete(check);
+        resolve();
+      }
+    };
+    serverWaiters.add(check);
+    p.finally(() => {
+      serverWaiters.delete(check);
+      resolve();
+    });
+  });
+}
+
 async function handleMediaChange(media) {
   const seq = ++resolveSeq;
+  mediaError = '';
   watchPlayer.stop();
+  resetLocalFileUI();
   localSubFile = null;
   $('local-subtitle-clear').hidden = true;
   $('stage').classList.remove('blocked');
@@ -783,13 +858,15 @@ async function handleMediaChange(media) {
     return;
   }
   showRoomStatus('Loading…');
-  if (!servers.length && auth.token) await initPlexServers();
+  await waitForServer(media.originMachineId);
+  if (seq !== resolveSeq) return;
   const resolved = await resolveMediaForViewer(servers, media);
   if (seq !== resolveSeq) return;
   if (!resolved) {
     showRoomStatus('');
-    $('ready-status').textContent = "You don't have access to this title on Plex";
-    roomClient?.markMediaError("You don't have access to this title on Plex");
+    mediaError = "You don't have access to this title on Plex";
+    $('ready-status').textContent = mediaError;
+    roomClient?.markMediaError(mediaError);
     return;
   }
   await watchPlayer.open(resolved, {
@@ -811,26 +888,69 @@ function updateAuthUI() {
     : 'Watch your Plex library in sync with friends.';
 }
 
-async function initPlexServers() {
-  if (!auth.token) return;
-  try {
-    servers = await discoverServers(auth.token);
-    if (servers.length && auth.user?.id) await library.setCatalog(auth.user.id);
-  } catch (err) {
-    $('lobby-error').textContent = err.message;
-    $('lobby-error').hidden = false;
-  }
+function applyLibraryCatalog() {
+  if (!servers.length || !auth.user?.id) return;
+  void library.setCatalog(auth.user.id).then(() => {
+    if (currentRoomId) library.setRoom(currentRoomId);
+  });
 }
 
-function enterRoom(roomId) {
-  leaveRoom();
+function initPlexServers() {
+  if (!auth.token) return Promise.resolve();
+  if (serversPromise) return serversPromise;
+  let catalogStarted = false;
+  const notify = () => { for (const fn of [...serverWaiters]) fn(); };
+  serversPromise = discoverServers(auth.token, (_srv, list) => {
+    servers = list;
+    notify();
+    if (!catalogStarted) {
+      catalogStarted = true;
+      applyLibraryCatalog();
+    }
+  }).then(list => {
+    servers = list;
+    notify();
+    if (!catalogStarted && servers.length) applyLibraryCatalog();
+  }).catch(err => {
+    $('lobby-error').textContent = err.message;
+    $('lobby-error').hidden = false;
+  }).finally(() => {
+    serversPromise = null;
+  });
+  return serversPromise;
+}
+
+function teardownRoom() {
+  if (pipWindow) { try { pipWindow.close(); } catch {} pipWindow = null; }
+  playerUI.reset();
+  const shareEl = $('room-share-dialog');
+  if (shareEl?.open) try { shareEl.close(); } catch {}
+  roomClient?.close();
+  roomClient = null;
+  currentRoomId = null;
+  mediaError = '';
+  watchPlayer.stop();
+  resetLocalFileUI();
+  localSubFile = null;
+  $('local-subtitle-clear').hidden = true;
+  library.setRoom(undefined);
+  document.body.classList.remove('theater');
+  $('theater').setAttribute('aria-pressed', 'false');
+  showRoomStatus('');
+  $('app').hidden = true;
+  $('lobby-view').hidden = false;
+}
+
+function enterRoom(roomId, { push = true } = {}) {
+  teardownRoom();
   currentRoomId = roomId;
   pendingRoomId = '';
-  if (location.pathname !== `/r/${roomId}`) history.pushState(null, '', `/r/${roomId}`);
+  $('lobby-error').hidden = true;
+  if (push && location.pathname !== `/r/${roomId}`) history.pushState(null, '', `/r/${roomId}`);
   $('lobby-view').hidden = true;
   $('app').hidden = false;
   library.setRoom(roomId);
-  if (servers.length && auth.user?.id) void library.setCatalog(auth.user.id);
+  applyLibraryCatalog();
   roomClient = createRoomClient({
     roomId,
     displayName: auth.user?.name || 'Viewer',
@@ -843,6 +963,11 @@ function enterRoom(roomId) {
       renderTransport();
     },
     onError: msg => showRoomStatus(msg),
+    onKicked: msg => {
+      leaveRoom();
+      $('lobby-error').textContent = msg;
+      $('lobby-error').hidden = false;
+    },
     onConnection: s => {
       if (s === 'disconnected') showRoomStatus('Reconnecting…');
       else if (s === 'connected') showRoomStatus('');
@@ -850,20 +975,21 @@ function enterRoom(roomId) {
   });
 }
 
-function leaveRoom() {
-  if (pipWindow) { try { pipWindow.close(); } catch {} pipWindow = null; }
-  roomClient?.close();
-  roomClient = null;
-  currentRoomId = null;
-  watchPlayer.stop();
-  library.setRoom(undefined);
-  document.body.classList.remove('theater');
-  $('theater').setAttribute('aria-pressed', 'false');
-  showRoomStatus('');
-  $('app').hidden = true;
-  $('lobby-view').hidden = false;
-  if (location.pathname !== '/') history.pushState(null, '', '/');
+function leaveRoom({ push = true } = {}) {
+  teardownRoom();
+  if (push && location.pathname !== '/') history.pushState(null, '', '/');
 }
+
+window.addEventListener('popstate', e => {
+  if (e.state?.uburoomLibrary) return;
+  const code = parseRoomCode(location.pathname);
+  if (code && code !== currentRoomId) {
+    if (auth.token && auth.user) enterRoom(code, { push: false });
+    else { pendingRoomId = code; updateAuthUI(); }
+  } else if (!code && currentRoomId) {
+    leaveRoom({ push: false });
+  }
+});
 
 setInterval(() => {
   if (!roomClient) return;
@@ -925,6 +1051,7 @@ async function togglePiP() {
     win.document.documentElement.dataset.theme = document.documentElement.dataset.theme;
     win.document.body.style.margin = '0';
     win.document.body.style.background = '#000';
+    win.document.body.append($('icon-sprite').cloneNode(true));
     const ph = $('pip-placeholder');
     ph.hidden = false;
     holder.append(ph);
@@ -966,15 +1093,31 @@ $('signout-btn').onclick = () => {
   updateAuthUI();
 };
 $('create-room-btn').onclick = async () => {
-  const res = await fetch('/api/rooms', { method: 'POST' });
-  if (!res.ok) return;
-  const { roomId } = await res.json();
-  enterRoom(roomId);
+  const btn = $('create-room-btn');
+  $('lobby-error').hidden = true;
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/rooms', { method: 'POST' });
+    if (!res.ok) throw new Error('Could not create room.');
+    const { roomId } = await res.json();
+    enterRoom(roomId);
+  } catch (err) {
+    $('lobby-error').textContent = err.message || 'Could not create room.';
+    $('lobby-error').hidden = false;
+  } finally {
+    btn.disabled = false;
+  }
 };
 $('join-form').onsubmit = e => {
   e.preventDefault();
   const code = parseRoomCode($('join-input').value);
-  if (code) enterRoom(code);
+  if (!code) {
+    $('lobby-error').textContent = 'Enter a valid room code or link.';
+    $('lobby-error').hidden = false;
+    return;
+  }
+  $('lobby-error').hidden = true;
+  enterRoom(code);
 };
 $('brand-btn').onclick = () => { if (currentRoomId) leaveRoom(); };
 $('close-room').onclick = () => leaveRoom();
@@ -1003,8 +1146,8 @@ function togglePlay() {
 $('player-play').onclick = togglePlay;
 $('join-playback').onclick = togglePlay;
 $('previous').onclick = () => roomClient?.sendCommand('media.seek.absolute', { seconds: 0 });
-$('seek-back').onclick = () => { roomClient?.sendCommand('media.seek.relative', { seconds: -15 }); showSeekFeedback('−15s'); };
-$('seek-forward').onclick = () => { roomClient?.sendCommand('media.seek.relative', { seconds: 15 }); showSeekFeedback('+15s'); };
+$('seek-back').onclick = () => { roomClient?.sendCommand('media.seek.relative', { seconds: -15 }); showSeekFeedback('−15s', 'left'); };
+$('seek-forward').onclick = () => { roomClient?.sendCommand('media.seek.relative', { seconds: 15 }); showSeekFeedback('+15s', 'right'); };
 $('next').onclick = () => roomClient?.sendCommand('queue.next');
 $('player-mute').onclick = () => {
   prefs.muted = !prefs.muted;
@@ -1033,11 +1176,14 @@ document.addEventListener('fullscreenchange', () => setBtn($('fullscreen'), docu
 document.addEventListener('keydown', e => {
   if (!currentRoomId || e.metaKey || e.ctrlKey || e.altKey) return;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.target?.isContentEditable) return;
+  if (document.querySelector('dialog[open], :popover-open') || pipWindow?.document?.querySelector('dialog[open], :popover-open')) return;
+  if (e.key === ' ' && e.target?.closest?.('button, summary, a[href], [role="tab"], [role="switch"]')) return;
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target?.closest?.('[role="tablist"], .watch-segmented')) return;
   if (e.key === ' ' || e.key === 'k' || e.key === 'K') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); $('seek-back').click(); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); $('seek-forward').click(); }
-  else if (e.key === 'j' || e.key === 'J') { e.preventDefault(); roomClient?.sendCommand('media.seek.relative', { seconds: -10 }); showSeekFeedback('−10s'); }
-  else if (e.key === 'l' || e.key === 'L') { e.preventDefault(); roomClient?.sendCommand('media.seek.relative', { seconds: 10 }); showSeekFeedback('+10s'); }
+  else if (e.key === 'j' || e.key === 'J') { e.preventDefault(); roomClient?.sendCommand('media.seek.relative', { seconds: -10 }); showSeekFeedback('−10s', 'left'); }
+  else if (e.key === 'l' || e.key === 'L') { e.preventDefault(); roomClient?.sendCommand('media.seek.relative', { seconds: 10 }); showSeekFeedback('+10s', 'right'); }
   else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); $('player-mute').click(); }
   else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); $('fullscreen').click(); }
   else if (e.key === 't' || e.key === 'T') { e.preventDefault(); $('theater').click(); }

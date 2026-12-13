@@ -1,9 +1,6 @@
-import {
-  Timing,
-  createSync,
-  createUbuPlayerAdapter,
-  createVideoElementAdapter,
-} from '/shared/sync/index.mjs';
+import * as Timing from '/shared/sync/timing.mjs';
+import { createSync } from '/shared/sync/client-sync.mjs';
+import { createUbuPlayerAdapter, createVideoElementAdapter } from '/shared/sync/player-adapter.mjs';
 
 const SECRET_KEY = 'watchnight.viewerSecret';
 const VIEWER_ID_KEY = 'watchnight.viewerId';
@@ -22,7 +19,7 @@ function getIdentity() {
   return { viewerSecret, viewerId };
 }
 
-export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorrectionMode, onState, onMediaChange, onAutoplayBlocked, onError, onConnection }) {
+export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorrectionMode, onState, onMediaChange, onAutoplayBlocked, onError, onKicked, onConnection }) {
   const { viewerSecret, viewerId } = getIdentity();
   const clock = Timing.clock();
   const presentation = Timing.presentation();
@@ -69,10 +66,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     playbackRate: () => playerAdapter._active().playbackRate(),
     setPlaybackRate: r => playerAdapter._active().setPlaybackRate(r),
     setAudio: (v, m) => playerAdapter._active().setAudio(v, m),
-    play: () => {
-      if (playerAdapter.readyState() < 2) return Promise.resolve();
-      return playerAdapter._active().play();
-    },
+    play: () => playerAdapter._active().play(),
     pause: () => playerAdapter._active().pause(),
     bufferedAhead: p => playerAdapter._active().bufferedAhead(p),
     isBufferedAt: (p, t) => playerAdapter._active().isBufferedAt(p, t),
@@ -93,7 +87,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     if (!state?.media || !state.readinessVersion) return Promise.resolve();
     const key = `${state.mediaVersion}:${state.readinessVersion}`;
     if (lastReadinessReported === key) return Promise.resolve();
-    if (playerAdapter.readyState() < 2) return Promise.resolve();
+    if (playerAdapter.readyState() < 2 || playerAdapter.seeking()) return Promise.resolve();
     lastReadinessReported = key;
     readyVersion = state.mediaVersion;
     send({ type: 'ready', mediaVersion: state.mediaVersion, readinessVersion: state.readinessVersion, ready: true });
@@ -179,7 +173,15 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
         return;
       }
       if (msg.type === 'error') { onError?.(msg.message); return; }
-      if (msg.type === 'kicked') { closed = true; onError?.('You were removed from the room.'); return; }
+      if (msg.type === 'kicked') {
+        closed = true;
+        clearTimeout(reconnectTimer);
+        clearInterval(clockTimer);
+        watchPlayer.stop();
+        sync.close();
+        (onKicked || onError)?.('You were removed from the room.');
+        return;
+      }
       if (msg.type === 'state') {
         const prevMediaVersion = state?.mediaVersion;
         const prevReadiness = state?.readinessVersion;
@@ -206,8 +208,11 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     ws.addEventListener('close', () => {
       clearInterval(clockTimer);
       pendingPings.clear();
-      onConnection?.('disconnected');
-      if (!closed) reconnectTimer = setTimeout(connect, 2000);
+      lastReadinessReported = '';
+      if (!closed) {
+        onConnection?.('disconnected');
+        reconnectTimer = setTimeout(connect, 2000);
+      }
     });
   }
 
@@ -226,6 +231,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       return Math.min(state.media.duration || base, base + elapsed);
     },
     markMediaLoaded(version) {
+      if (mediaLoadedVersion === version) return;
       mediaLoadedVersion = version;
       playbackError = '';
       send({ type: 'stream', available: true });

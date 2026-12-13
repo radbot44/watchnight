@@ -63,13 +63,14 @@ export async function signInWithPlex() {
   return { token: authToken, user };
 }
 
-async function probeConnection(conn, token, timeoutMs) {
+async function probeConnection(conn, token, timeoutMs, signal) {
+  const signals = [AbortSignal.timeout(timeoutMs), signal].filter(Boolean);
   const res = await fetch(`${conn.uri}/identity?X-Plex-Token=${encodeURIComponent(token)}`, {
     headers: { Accept: 'application/json' },
     mode: 'cors',
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
   });
   if (!res.ok) throw new Error('Probe failed');
   return conn;
@@ -80,23 +81,49 @@ async function bestConnection(resource) {
   const local = conns.filter(c => c.local && !c.relay);
   const wan = conns.filter(c => !c.local && !c.relay);
   const relay = conns.filter(c => c.relay);
-  const raceGroup = (list, ms) => (list.length ? Promise.any(list.map(c => probeConnection(c, resource.accessToken, ms))) : Promise.reject());
-  try { return await raceGroup(local, 2500); } catch {}
-  try { return await raceGroup(wan, 10_000); } catch {}
-  try { return await raceGroup(relay, 10_000); } catch {}
-  return null;
+  const ac = new AbortController();
+  const timers = [];
+  const wait = (ms, early) => new Promise(resolve => {
+    const t = setTimeout(resolve, ms);
+    timers.push(t);
+    const done = () => { clearTimeout(t); resolve(); };
+    ac.signal.addEventListener('abort', done, { once: true });
+    early?.then(done, done);
+  });
+  const raceGroup = (list, ms) => (
+    !ac.signal.aborted && list.length
+      ? Promise.any(list.map(c => probeConnection(c, resource.accessToken, ms, ac.signal)))
+      : Promise.reject()
+  );
+  const localP = raceGroup(local, 2500);
+  const wanP = wait(150, localP).then(() => raceGroup(wan, 4500));
+  const relayP = wait(750, Promise.allSettled([localP, wanP])).then(() => raceGroup(relay, 5000));
+  try {
+    return await Promise.any([localP, wanP, relayP]);
+  } catch {
+    return null;
+  } finally {
+    ac.abort();
+    for (const t of timers) clearTimeout(t);
+  }
 }
 
-export async function discoverServers(accountToken) {
+export async function discoverServers(accountToken, onServer) {
   const res = await fetch(`${PLEX_TV}/resources?includeHttps=1&includeRelay=1`, { headers: plexTvHeaders(accountToken) });
   if (!res.ok) throw new Error('Could not list Plex servers.');
   const list = await res.json();
-  const servers = list.filter(r => String(r.provides || '').includes('server') && r.accessToken);
-  const probed = await Promise.all(servers.map(async s => {
+  const servers = list
+    .filter(r => String(r.provides || '').includes('server') && r.accessToken)
+    .sort((a, b) => Number(b.presence !== false) - Number(a.presence !== false) || Number(Boolean(b.owned)) - Number(Boolean(a.owned)));
+  const found = [];
+  await Promise.all(servers.map(async s => {
     const conn = await bestConnection(s);
-    return conn ? { name: s.name, machineId: s.clientIdentifier, accessToken: s.accessToken, owned: Boolean(s.owned), conn } : null;
+    if (!conn) return;
+    const srv = { name: s.name, machineId: s.clientIdentifier, accessToken: s.accessToken, owned: Boolean(s.owned), conn };
+    found.push(srv);
+    onServer?.(srv, [...found]);
   }));
-  return probed.filter(Boolean);
+  return found;
 }
 
 export async function plexJson(server, path, signal) {
@@ -124,21 +151,6 @@ export async function getSections(server) {
   return (data.MediaContainer?.Directory || []).filter(d => d.type === 'movie' || d.type === 'show');
 }
 
-export async function getSectionItems(server, sectionKey, query = '') {
-  const ex = 'excludeElements=Summary,Role,Director,Writer,Producer,Similar';
-  const q = query.trim()
-    ? `/library/sections/${sectionKey}/all?title=${encodeURIComponent(query.trim())}&${ex}&X-Plex-Container-Start=0&X-Plex-Container-Size=60`
-    : `/library/sections/${sectionKey}/all?${ex}&X-Plex-Container-Start=0&X-Plex-Container-Size=60`;
-  const data = await plexJson(server, q);
-  return data.MediaContainer?.Metadata || [];
-}
-
-export async function getChildren(server, ratingKey) {
-  const ex = 'excludeElements=Summary,Role,Director,Writer,Producer,Similar';
-  const data = await plexJson(server, `/library/metadata/${ratingKey}/children?${ex}`);
-  return data.MediaContainer?.Metadata || [];
-}
-
 export async function getMetadata(server, ratingKey) {
   const data = await plexJson(server, `/library/metadata/${ratingKey}`);
   return data.MediaContainer?.Metadata?.[0] || null;
@@ -149,6 +161,7 @@ export function extractTracks(part) {
   const audioTracks = streams.filter(s => Number(s.streamType) === 2).map((s, idx) => ({
     id: String(s.id),
     index: idx,
+    streamIndex: Number.isInteger(s.index) ? s.index : idx,
     codec: s.codec || '',
     lang: s.languageCode || s.language || '',
     title: s.extendedDisplayTitle || s.displayTitle || s.title || s.language || `Audio ${idx + 1}`,
@@ -158,6 +171,7 @@ export function extractTracks(part) {
   const subtitleTracks = streams.filter(s => Number(s.streamType) === 3).map((s, idx) => ({
     id: String(s.id),
     index: idx,
+    streamIndex: Number.isInteger(s.index) ? s.index : idx,
     codec: s.codec || '',
     lang: s.languageCode || s.language || '',
     title: s.extendedDisplayTitle || s.displayTitle || s.title || s.language || `Subtitle ${idx + 1}`,
@@ -167,10 +181,21 @@ export function extractTracks(part) {
   return { audioTracks, subtitleTracks };
 }
 
+function pickMedia(meta) {
+  const list = Array.isArray(meta?.Media) ? meta.Media : [];
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (m?.Part?.length === 1 && m.Part[0]?.key && m.Part[0].accessible !== false) return [i, m, m.Part[0]];
+  }
+  const m = list[0];
+  const part = m?.Part?.[0];
+  return m && part?.key ? [0, m, part] : null;
+}
+
 export function buildMediaDescriptor(server, meta, addedBy) {
-  const media = meta?.Media?.[0];
-  const part = media?.Part?.[0];
-  if (!media || !part) throw new Error('No playable media part found.');
+  const picked = pickMedia(meta);
+  if (!picked) throw new Error('No playable media part found.');
+  const [, media, part] = picked;
   const { audioTracks, subtitleTracks } = extractTracks(part);
   const subtitle = meta.type === 'episode'
     ? `${meta.grandparentTitle || ''} · S${String(meta.parentIndex || 0).padStart(2, '0')}E${String(meta.index || 0).padStart(2, '0')}`.replace(/^ · /, '')
@@ -211,10 +236,11 @@ export async function resolveMediaForViewer(servers, descriptor) {
   if (!descriptor || !servers.length) return null;
   const origin = servers.find(s => s.machineId === descriptor.originMachineId);
   const pack = (server, meta) => {
-    const part = meta?.Media?.[0]?.Part?.[0];
-    if (!part?.key) return null;
+    const picked = pickMedia(meta);
+    if (!picked) return null;
+    const [mediaIndex, , part] = picked;
     const { audioTracks, subtitleTracks } = extractTracks(part);
-    return { server, meta, part, directUrl: directPartUrl(server, part.key), audioTracks, subtitleTracks };
+    return { server, meta, mediaIndex, part, directUrl: directPartUrl(server, part.key), audioTracks, subtitleTracks };
   };
   if (origin) {
     try {
@@ -223,22 +249,29 @@ export async function resolveMediaForViewer(servers, descriptor) {
       if (resolved) return resolved;
     } catch {}
   }
-  const guids = [descriptor.guid, ...(descriptor.extraGuids || [])].filter(Boolean);
-  for (const server of servers) {
-    for (const guid of guids) {
-      try {
-        const data = await plexJson(server, `/library/all?guid=${encodeURIComponent(guid)}`);
-        const match = (data.MediaContainer?.Metadata || []).find(m => {
-          const parts = m.Media?.[0]?.Part || [];
-          return parts.length === 1 && Math.abs((Number(m.duration) || 0) - descriptor.durationMs) <= 2000;
-        });
-        if (match) {
-          const full = await getMetadata(server, match.ratingKey);
-          const resolved = pack(server, full || match);
-          if (resolved) return resolved;
-        }
-      } catch {}
+  const others = servers.filter(s => s !== origin);
+  if (!others.length) return null;
+  const findOnServer = async (server, guid) => {
+    try {
+      const data = await plexJson(server, `/library/all?guid=${encodeURIComponent(guid)}`);
+      const match = (data.MediaContainer?.Metadata || []).find(m =>
+        (m.Media || []).some(med => med.Part?.length === 1 && med.Part[0]?.accessible !== false) &&
+        Math.abs((Number(m.duration) || 0) - descriptor.durationMs) <= 2000
+      );
+      if (!match) return null;
+      const full = await getMetadata(server, match.ratingKey);
+      return pack(server, full || match);
+    } catch {
+      return null;
     }
+  };
+  if (descriptor.guid) {
+    const primary = (await Promise.all(others.map(s => findOnServer(s, descriptor.guid)))).find(Boolean);
+    if (primary) return primary;
+  }
+  for (const guid of (descriptor.extraGuids || []).filter(g => g && g !== descriptor.guid)) {
+    const match = (await Promise.all(others.map(s => findOnServer(s, guid)))).find(Boolean);
+    if (match) return match;
   }
   return null;
 }
@@ -345,9 +378,10 @@ export function createPlexLibraryAdapter(getServers) {
     if (action === 'library.shelves') {
       const server = findServer(params.server);
       if (!server) return { continueWatching: [], recentlyAdded: [] };
+      const ex = 'excludeElements=Role,Director,Writer,Producer,Country,Similar,Guid,Rating,UltraBlurColors,Field';
       const [onDeck, recent] = await Promise.all([
-        plexJson(server, '/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=20', signal).catch(() => null),
-        plexJson(server, '/library/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=24', signal).catch(() => null),
+        plexJson(server, `/library/onDeck?${ex}&X-Plex-Container-Start=0&X-Plex-Container-Size=20`, signal).catch(() => null),
+        plexJson(server, `/library/recentlyAdded?${ex}&excludeFields=summary,tagline&X-Plex-Container-Start=0&X-Plex-Container-Size=24`, signal).catch(() => null),
       ]);
       const okType = x => ['movie', 'episode', 'show', 'season'].includes(x?.type) && x.ratingKey;
       return {
@@ -396,12 +430,13 @@ export function createPlexLibraryAdapter(getServers) {
       if (!server) return { items: [], total: 0, nextOffset: null };
       const offset = Math.max(0, Number(params.offset) || 0);
       const limit = Math.min(100, Math.max(20, Number(params.limit) || 60));
+      const ex = 'Role,Director,Writer,Producer,Country,Similar,Guid,Rating,UltraBlurColors,Field';
       if (params.parent) {
         const pId = encodeURIComponent(String(params.parent).split(':')[0]);
         const isCol = params.parentType === 'collection';
         const path = isCol
-          ? `/library/collections/${pId}/children?X-Plex-Container-Start=${offset}&X-Plex-Container-Size=${limit}`
-          : `/library/metadata/${pId}/children?X-Plex-Container-Start=${offset}&X-Plex-Container-Size=${limit}`;
+          ? `/library/collections/${pId}/children?excludeElements=${ex}&X-Plex-Container-Start=${offset}&X-Plex-Container-Size=${limit}`
+          : `/library/metadata/${pId}/children?excludeElements=${ex}&X-Plex-Container-Start=${offset}&X-Plex-Container-Size=${limit}`;
         const data = await plexJson(server, path, signal);
         const list = (data.MediaContainer?.Metadata || []).filter(x => x.ratingKey);
         const total = Number(data.MediaContainer?.totalSize ?? list.length);
@@ -412,6 +447,8 @@ export function createPlexLibraryAdapter(getServers) {
         };
       }
       const q = new URLSearchParams({
+        excludeElements: ex,
+        excludeFields: 'summary,tagline',
         'X-Plex-Container-Start': String(offset),
         'X-Plex-Container-Size': String(limit),
       });

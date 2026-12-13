@@ -13,30 +13,16 @@ import {
 
 const EMPTY_TTL_MS = 6 * 3600_000;
 const MEDIA_KEYS = [
-  'id', 'guid', 'extraGuids', 'originMachineId', 'ratingKey', 'partKey', 'partSize',
+  'guid', 'extraGuids', 'originMachineId', 'ratingKey', 'partKey', 'partSize',
   'container', 'videoCodec', 'audioCodec', 'width', 'height', 'bitrateKbps',
-  'title', 'subtitle', 'type', 'thumb', 'year', 'durationMs', 'audioTracks', 'subtitleTracks', 'addedBy',
+  'title', 'subtitle', 'type', 'thumb', 'year', 'durationMs', 'addedBy',
 ];
 const SECRET_RE = /(https?:\/\/|x-plex-token|token=)/i;
 
 function safeStr(v, max = 240) {
-  if (typeof v !== 'string') return '';
-  const s = v.trim().slice(0, max);
+  if (typeof v !== 'string' && typeof v !== 'number') return '';
+  const s = String(v).trim().slice(0, max);
   return SECRET_RE.test(s) ? '' : s;
-}
-
-function sanitizeTracks(list) {
-  if (!Array.isArray(list)) return [];
-  return list.slice(0, 32).map(t => ({
-    id: safeStr(String(t?.id ?? ''), 32),
-    index: Number.isFinite(Number(t?.index)) ? Number(t.index) : undefined,
-    codec: safeStr(String(t?.codec ?? ''), 24),
-    lang: safeStr(String(t?.lang ?? ''), 24),
-    title: safeStr(String(t?.title ?? ''), 80),
-    channels: Number.isFinite(Number(t?.channels)) ? Number(t.channels) : undefined,
-    selected: Boolean(t?.selected),
-    forced: Boolean(t?.forced),
-  })).filter(t => t.id);
 }
 
 function sanitizeMedia(raw, addedBy) {
@@ -45,18 +31,17 @@ function sanitizeMedia(raw, addedBy) {
   for (const key of MEDIA_KEYS) {
     const v = raw[key];
     if (v == null) continue;
-    if (key === 'extraGuids') out.extraGuids = Array.isArray(v) ? v.map(x => safeStr(String(x), 160)).filter(Boolean).slice(0, 8) : [];
-    else if (key === 'audioTracks' || key === 'subtitleTracks') out[key] = sanitizeTracks(v);
+    if (key === 'extraGuids') out.extraGuids = Array.isArray(v) ? v.map(x => safeStr(x, 160)).filter(Boolean).slice(0, 8) : [];
     else if (['partSize', 'width', 'height', 'bitrateKbps', 'year', 'durationMs'].includes(key)) {
       const n = Number(v);
       if (Number.isFinite(n) && n >= 0) out[key] = n;
     } else {
-      const s = safeStr(String(v), key === 'title' || key === 'subtitle' ? 180 : 160);
+      const s = safeStr(v, key === 'title' || key === 'subtitle' ? 180 : 160);
       if (s) out[key] = s;
     }
   }
-  if (!out.ratingKey || !out.title || !out.durationMs) return null;
-  out.id ||= `${out.originMachineId || 'plex'}:${out.ratingKey}:${crypto.randomUUID().slice(0, 8)}`;
+  if (!out.ratingKey || !out.title || !out.durationMs || out.durationMs < 1000 || out.durationMs > 86_400_000) return null;
+  out.id = crypto.randomUUID().slice(0, 12);
   out.addedBy = safeStr(addedBy || out.addedBy || 'Viewer', 48);
   out.duration = out.durationMs / 1000;
   return out;
@@ -81,17 +66,23 @@ export class RoomDurableObject extends DurableObject {
     this.room = null;
     this.creatorName = 'Host';
     this.queue = [];
+    this.kickedUsers = new Set();
     this.allHosts = true;
     this.loaded = false;
     this.coordinator = createRoomCoordinator({
       authorize: policyAuthorize,
       now: () => this.clock.now(),
-      onPersist: async () => this.save(),
+      checkpointMs: 30_000,
+      extensions: { viewerKeys: ['connected'] },
+      onPersist: async draft => this.save(draft),
       onChange: () => {
         this.broadcast();
         void this.checkExpiry();
       },
       onEffect: (_room, effect) => {
+        if (effect.type === 'started' || effect.type === 'save' || effect.type === 'checkpoint') {
+          void this.save();
+        }
         if (effect.type === 'kicked') {
           for (const vid of effect.viewerIds || []) {
             const ws = this.sockets.get(vid);
@@ -111,6 +102,7 @@ export class RoomDurableObject extends DurableObject {
     this.roomId = saved?.roomId || roomId;
     this.creatorName = saved?.creatorName || 'Host';
     this.queue = Array.isArray(saved?.queue) ? saved.queue : [];
+    this.kickedUsers = new Set(Array.isArray(saved?.kickedUsers) ? saved.kickedUsers : []);
     this.allHosts = saved?.allHosts ?? true;
     if (saved?.creatorId) this.mountRoom(saved);
     this.loaded = true;
@@ -118,48 +110,59 @@ export class RoomDurableObject extends DurableObject {
 
   mountRoom(saved) {
     this.creatorName = saved.creatorName || this.creatorName || 'Host';
+    const now = this.clock.now();
     const room = createRoomState({
       roomId: saved.roomId,
       creatorId: saved.creatorId,
       creatorName: this.creatorName,
       permissions: permissionsFor(this.allHosts),
-      now: this.clock.now(),
+      now,
       media: saved.media || null,
     });
+    room.readinessVersion = crypto.randomUUID();
     if (saved.media && Number.isFinite(saved.position)) {
-      room.position = Math.max(0, Math.min(saved.media.duration || 0, saved.position));
+      const elapsed = !saved.paused && saved.savedAt ? Math.max(0, (Date.now() - saved.savedAt) / 1000) : 0;
+      room.position = Math.max(0, Math.min(saved.media.duration || 0, saved.position + elapsed));
+      if (!saved.paused) {
+        room.state.paused = false;
+        room.changedAt = now;
+      }
     }
     if (this.room) this.coordinator.delete(this.room.roomId);
     this.room = this.coordinator.add(room);
   }
 
-  async save() {
-    if (!this.room) return;
+  async save(room = this.room) {
+    if (!room) return;
     await this.ctx.storage.put('room', {
-      roomId: this.room.roomId,
-      creatorId: this.room.creatorId,
+      roomId: room.roomId,
+      creatorId: room.creatorId,
       creatorName: this.creatorName || 'Host',
       allHosts: this.allHosts,
-      media: this.room.media,
-      position: timelinePosition(this.room, this.clock.now()),
+      kickedUsers: [...this.kickedUsers],
+      media: room.media,
+      paused: Boolean(room.state?.paused),
+      position: timelinePosition(room, this.clock.now()),
+      savedAt: Date.now(),
       queue: this.queue,
     });
   }
 
   async checkExpiry() {
     if (!this.room) return;
-    if (this.room.hadViewers && this.sockets.size === 0 && this.room.disconnectedViewers.size === 0) {
+    if (this.sockets.size === 0) {
       await this.ctx.storage.setAlarm(Date.now() + EMPTY_TTL_MS);
-    } else if (this.sockets.size > 0) {
+    } else {
       await this.ctx.storage.deleteAlarm();
     }
   }
 
   async alarm() {
-    if (this.sockets.size === 0 && (!this.room || this.room.disconnectedViewers.size === 0)) {
+    if (this.sockets.size === 0) {
       if (this.room) this.coordinator.delete(this.room.roomId);
       this.room = null;
       this.queue = [];
+      this.kickedUsers.clear();
       this.loaded = false;
       await this.ctx.storage.deleteAll();
     }
@@ -224,6 +227,7 @@ export class RoomDurableObject extends DurableObject {
         role,
         canPlayback: Policy.allowed(room, uid, 'playPause'),
         canQueue: Policy.allowed(room, uid, 'addQueue'),
+        canChooseMedia: Policy.allowed(room, uid, 'chooseMedia'),
         isCreator: uid === room.creatorId,
       } : null,
       viewers: [...room.viewers.values()].map(v => ({
@@ -251,7 +255,8 @@ export class RoomDurableObject extends DurableObject {
       const { roomId } = await request.json();
       await this.ensureLoaded(roomId);
       this.roomId = roomId;
-      await this.ctx.storage.put('room', { roomId, queue: this.queue, allHosts: this.allHosts });
+      await this.ctx.storage.put('room', { roomId, queue: this.queue, allHosts: this.allHosts, kickedUsers: [...this.kickedUsers] });
+      await this.ctx.storage.setAlarm(Date.now() + EMPTY_TTL_MS);
       return Response.json({ ok: true });
     }
     const roomId = url.searchParams.get('roomId');
@@ -259,8 +264,13 @@ export class RoomDurableObject extends DurableObject {
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
     let session = null;
+    let dropped = false;
+    const joinTimer = setTimeout(() => {
+      if (!session && !dropped) try { server.close(4001, 'Join timeout'); } catch {}
+    }, 10_000);
 
     server.addEventListener('message', async event => {
+      try {
       let msg;
       try { msg = JSON.parse(event.data); } catch { return; }
       if (!msg || typeof msg !== 'object') return;
@@ -285,14 +295,19 @@ export class RoomDurableObject extends DurableObject {
       }
 
       if (msg.type === 'join') {
-        const secret = safeStr(String(msg.viewerSecret || ''), 128);
+        const secret = safeStr(msg.viewerSecret, 128);
         if (!secret || secret.length < 8) {
           server.send(JSON.stringify({ type: 'error', message: 'Invalid viewer identity.' }));
           return;
         }
         const userId = await hashSecret(secret);
-        const name = safeStr(String(msg.displayName || 'Viewer'), 40) || 'Viewer';
-        const viewerId = safeStr(String(msg.viewerId || ''), 64) || crypto.randomUUID();
+        if (dropped) return;
+        if (this.kickedUsers.has(userId)) {
+          try { server.send(JSON.stringify({ type: 'kicked' })); server.close(4003, 'Removed'); } catch {}
+          return;
+        }
+        const name = safeStr(msg.displayName, 40) || 'Viewer';
+        const viewerId = safeStr(msg.viewerId, 64) || crypto.randomUUID();
         if (!this.room || this.room.closed) {
           this.mountRoom({
             roomId: this.roomId || roomId,
@@ -308,12 +323,26 @@ export class RoomDurableObject extends DurableObject {
         const actor = { userId, name };
         const res = await this.coordinator.dispatch(this.room, { type: 'join', viewerId, actor });
         if (res?.error) {
-          this.sockets.delete(viewerId);
+          if (this.sockets.get(viewerId) === server) this.sockets.delete(viewerId);
           server.send(JSON.stringify({ type: 'error', message: res.error.message }));
           return;
         }
+        if (dropped) {
+          if (this.sockets.get(viewerId) === server) this.sockets.delete(viewerId);
+          if (this.room && !this.room.closed) {
+            void this.coordinator.dispatch(this.room, { type: 'disconnect', viewerId, planned: false });
+          }
+          void this.checkExpiry();
+          return;
+        }
+        await this.coordinator.step(this.room, r => {
+          const v = r.viewers.get(viewerId);
+          if (v) v.ready = false;
+        }, { quiet: true });
+        clearTimeout(joinTimer);
         session = { viewerId, actor };
         await this.save();
+        if (dropped) return;
         await this.ctx.storage.deleteAlarm();
         this.broadcast();
         return;
@@ -323,6 +352,9 @@ export class RoomDurableObject extends DurableObject {
       const { viewerId, actor } = session;
 
       if (msg.type === 'ready') {
+        if (msg.ready && this.room.initialGate && this.room.readinessTimedOut && !this.room.manualPaused) {
+          await this.coordinator.step(this.room, r => { r.readinessTimedOut = false; }, { quiet: true });
+        }
         await this.coordinator.dispatch(this.room, {
           type: 'ready',
           actor,
@@ -336,10 +368,17 @@ export class RoomDurableObject extends DurableObject {
       }
 
       if (msg.type === 'stream') {
+        if (!this.room) return;
+        const available = Boolean(msg.available);
+        await this.coordinator.step(this.room, room => {
+          const v = room.viewers.get(viewerId);
+          if (v) v.readinessBypassedVersion = available ? undefined : room.mediaVersion;
+        }, { quiet: true });
+        if (!this.room.initialGate) return;
         await this.coordinator.dispatch(this.room, {
           type: 'stream',
           viewerId,
-          available: Boolean(msg.available),
+          available,
         });
         return;
       }
@@ -359,12 +398,13 @@ export class RoomDurableObject extends DurableObject {
       }
 
       if (msg.type === 'command') {
-        const action = String(msg.action || '');
+        const action = safeStr(msg.action, 64);
+        if (!action) return;
         const args = msg.args && typeof msg.args === 'object' ? msg.args : {};
-        if (msg.epoch !== undefined || msg.expiresAt !== undefined) {
+        if (action.startsWith('media.') || msg.epoch !== undefined || msg.expiresAt !== undefined) {
           const envCheck = validateCommandEnvelope(
             { epoch: msg.epoch, expiresAt: msg.expiresAt ?? this.clock.now() + 2500 },
-            { expectedEpoch: this.room.epoch, now: this.clock.now() },
+            { expectedEpoch: this.room.epoch, now: this.clock.now(), maxTtlMs: 5000 },
           );
           if (!envCheck.ok) {
             server.send(JSON.stringify({ type: 'error', message: 'Stale command.' }));
@@ -377,13 +417,16 @@ export class RoomDurableObject extends DurableObject {
           await this.coordinator.step(this.room, room => {
             room.permissions = permissionsFor(this.allHosts);
             room.revision++;
-          });
+          }, { quiet: true });
+          await this.coordinator.dispatch(this.room, { type: 'roles', invalidate: true });
           await this.save();
           return;
         }
         if (action === 'room.kick') {
-          if (!Policy.canKickParticipant(this.room, actor.userId, String(args.userId || ''))) return;
-          await this.coordinator.dispatch(this.room, { type: 'kick', userId: String(args.userId) });
+          const targetId = safeStr(args.userId, 64);
+          if (!targetId || !Policy.canKickParticipant(this.room, actor.userId, targetId)) return;
+          this.kickedUsers.add(targetId);
+          await this.coordinator.dispatch(this.room, { type: 'kick', userId: targetId });
           await this.save();
           return;
         }
@@ -395,7 +438,7 @@ export class RoomDurableObject extends DurableObject {
           await this.coordinator.step(this.room, room => {
             if (action === 'queue.playNow' || !room.media) {
               this.loadMediaInStep(room, item, startPos);
-            } else {
+            } else if (this.queue.length < 100) {
               this.queue.push(item);
               room.revision++;
             }
@@ -403,10 +446,24 @@ export class RoomDurableObject extends DurableObject {
           await this.save();
           return;
         }
+        if (action === 'queue.promote') {
+          if (!Policy.allowed(this.room, actor.userId, 'chooseMedia')) return;
+          const id = safeStr(args.id, 32);
+          if (!id) return;
+          await this.coordinator.step(this.room, room => {
+            const idx = this.queue.findIndex(x => x.id === id);
+            if (idx < 0) return;
+            const [item] = this.queue.splice(idx, 1);
+            this.loadMediaInStep(room, item);
+          });
+          await this.save();
+          return;
+        }
         if (action === 'queue.remove') {
           if (!Policy.allowed(this.room, actor.userId, 'editQueue')) return;
+          const id = safeStr(args.id, 32);
           await this.coordinator.step(this.room, room => {
-            const idx = this.queue.findIndex(x => x.id === args.id);
+            const idx = this.queue.findIndex(x => x.id === id);
             if (idx >= 0) { this.queue.splice(idx, 1); room.revision++; }
           });
           await this.save();
@@ -422,12 +479,12 @@ export class RoomDurableObject extends DurableObject {
           return;
         }
         if (this.room.readinessTimedOut && (action === 'media.play' || action === 'media.toggle')) {
-          const readyRes = await this.coordinator.dispatch(this.room, {
+          await this.coordinator.dispatch(this.room, {
             type: 'command',
             actor,
             command: { action: 'media.ready.start', args: { readinessId: this.room.readinessId } },
           });
-          if (!readyRes?.error) return;
+          return;
         }
         const res = await this.coordinator.dispatch(this.room, {
           type: 'command',
@@ -436,14 +493,22 @@ export class RoomDurableObject extends DurableObject {
         });
         if (res?.error) server.send(JSON.stringify({ type: 'error', message: res.error.message }));
       }
+      } catch { return; }
     });
 
-    const onDrop = () => {
+    const onDrop = ev => {
+      if (dropped) return;
+      dropped = true;
+      clearTimeout(joinTimer);
       if (!session) return;
-      const { viewerId } = session;
+      const { viewerId, actor } = session;
       if (this.sockets.get(viewerId) === server) this.sockets.delete(viewerId);
       if (this.room && !this.room.closed) {
-        void this.coordinator.dispatch(this.room, { type: 'disconnect', viewerId, planned: false });
+        const isLeave = ev?.code === 1000 && ev?.reason === 'Leave';
+        void this.coordinator.dispatch(
+          this.room,
+          isLeave ? { type: 'leave', viewerId, actor } : { type: 'disconnect', viewerId, planned: false },
+        );
       }
       void this.checkExpiry();
     };

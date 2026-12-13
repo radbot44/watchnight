@@ -53,12 +53,12 @@ function wantHdrTarget(mode) {
   return Boolean(globalThis.matchMedia?.('(dynamic-range: high)')?.matches);
 }
 
-function buildPlexHlsParams({ server, ratingKey, quality, audioId, subtitleId, session }) {
+function buildPlexHlsParams({ server, ratingKey, mediaIndex = 0, quality, audioId, subtitleId, session }) {
   const q = QUALITIES.find(x => x.id === quality && x.bitrate) || QUALITIES[4];
   const burn = Boolean(subtitleId);
   const params = new URLSearchParams({
     path: `/library/metadata/${ratingKey}`,
-    mediaIndex: '0',
+    mediaIndex: String(mediaIndex),
     partIndex: '0',
     protocol: 'hls',
     directPlay: '0',
@@ -115,18 +115,52 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   let volume = 1;
   let muted = false;
   let loadGen = 0;
+  let readyGen = -1;
   let embeddedCueKey = '';
   let lastMeta = null;
+  let sharedAudioCtx = null;
+  let activeHls = null;
 
   if (SUPPORTS_WEBCODECS) warmUbuPlayerGpu();
 
+  function getAudioContext() {
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (Ctx) sharedAudioCtx = new Ctx({ sampleRate: 48000, latencyHint: 'playback' });
+    }
+    return sharedAudioCtx;
+  }
+
+  function toUbuSubId(id) {
+    if (!id || localFile || !current?.subtitleTracks?.length) return id || null;
+    const t = current.subtitleTracks.find(x => x.id === String(id));
+    return t && Number.isInteger(t.streamIndex) ? `local-s-${t.streamIndex}` : id;
+  }
+
+  function fireReady(gen) {
+    if (gen !== loadGen || readyGen === gen) return;
+    readyGen = gen;
+    onReady?.();
+  }
+
+  function stopPlexTranscode() {
+    if (!activeHls) return;
+    const { uri, token, session } = activeHls;
+    activeHls = null;
+    const url = `${uri}/video/:/transcode/universal/stop?session=${encodeURIComponent(session)}&X-Plex-Token=${encodeURIComponent(token)}`;
+    fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', keepalive: true }).catch(() => {});
+  }
+  window.addEventListener('pagehide', stopPlexTranscode);
+
   function clearEmbeddedSubtitles() {
+    if (!embeddedCueKey) return;
     embeddedCueKey = '';
     getCaptions?.()?.setLocalSubtitle?.(null);
   }
 
   function stop() {
     loadGen++;
+    stopPlexTranscode();
     clearEmbeddedSubtitles();
     if (hls) { try { hls.destroy(); } catch {} hls = null; }
     surface.detachUbuPlayer();
@@ -139,12 +173,14 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   function buildUbuOptions(gen, opts, resolved) {
     const prefs = getPrefs?.() || {};
     const captions = getCaptions?.();
+    const audioContext = getAudioContext();
     return {
       duration: localFile ? undefined : (Number(resolved?.meta?.duration) || 0) / 1000,
       volume,
       muted,
       audioId,
-      subtitleId,
+      subtitleId: toUbuSubId(subtitleId),
+      ...(audioContext ? { audioContext } : {}),
       serverAudioIds: resolved?.audioTracks?.map(t => t.id) || [],
       targetHdr: wantHdrTarget(prefs.hdrMode),
       peakDetect: (prefs.tonemap || 'dynamic') !== 'static',
@@ -157,11 +193,12 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       onMetadata: meta => {
         if (gen !== loadGen) return;
         lastMeta = meta;
+        const subList = !localFile && resolved?.subtitleTracks?.length ? resolved.subtitleTracks : meta.subtitleTracks;
         onTracks?.({
           quality,
           format: localFile ? 'local' : 'ubuplayer',
           audioTracks: normalizeTracks(meta.audioTracks?.length ? meta.audioTracks : resolved?.audioTracks, 'audio'),
-          subtitleTracks: normalizeTracks(meta.subtitleTracks?.length ? meta.subtitleTracks : resolved?.subtitleTracks, 'subtitle'),
+          subtitleTracks: normalizeTracks(subList, 'subtitle'),
           selectedAudioId: ubuSelectedAudio(meta),
           selectedSubtitleId: subtitleId,
           meta,
@@ -225,7 +262,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     if ((localFile || (quality === 'direct' && useUbu && !useBurn)) && SUPPORTS_WEBCODECS) {
       mode = localFile ? 'local' : 'ubuplayer';
       const source = localFile
-        ? localFile
+        ? { file: localFile }
         : {
             readerFactory: signal => new DirectPlexRangeReader(resolved.directUrl, {
               direct: true,
@@ -240,35 +277,37 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         message => {
           if (gen !== loadGen) return;
           if (!localFile && quality === 'direct' && resolved) {
-            void open(resolved, { ...opts, quality: '720p4', startAt: opts.getTarget?.() ?? startPos });
+            void open(resolved, { ...opts, quality: '720p4', audioId, subtitleId, subtitleMode, startAt: opts.getTarget?.() ?? startPos });
           } else {
             onError?.(message || 'Playback failed.');
           }
         },
         buildUbuOptions(gen, opts, resolved),
       ));
-      ubu.addEventListener('canplay', () => { if (gen === loadGen) onReady?.(); });
+      ubu.addEventListener('canplay', () => fireReady(gen));
       ubu.addEventListener('ended', () => { if (gen === loadGen) onEnded?.(); });
       return { mode, quality };
     }
 
     if (!resolved) return { mode: 'idle', quality };
-    if (quality === 'direct') quality = '720p4';
+    if (!useBurn && quality === 'direct') quality = '720p4';
+    const hlsQuality = quality === 'direct' ? '1080p20' : quality;
     mode = 'hls';
     const session = crypto.randomUUID();
     const hlsParams = buildPlexHlsParams({
       server: resolved.server,
       ratingKey: resolved.meta.ratingKey,
-      quality,
+      mediaIndex: resolved.mediaIndex ?? 0,
+      quality: hlsQuality,
       audioId,
       subtitleId,
       session,
     });
     const hlsUrl = `${resolved.server.conn.uri}/video/:/transcode/universal/start.m3u8?${hlsParams}`;
-    if (resolved.part?.id) {
+    const hlsPromise = loadHls();
+    if (resolved.part?.id && (audioId || subtitleId)) {
       const partParams = new URLSearchParams({
         subtitleStreamID: subtitleId ? String(subtitleId) : '0',
-        allParts: '1',
         'X-Plex-Token': resolved.server.accessToken,
       });
       if (audioId) partParams.set('audioStreamID', String(audioId));
@@ -289,6 +328,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       signal: AbortSignal.timeout(10_000),
     }).catch(() => {});
     if (gen !== loadGen) return { mode: 'hls', quality };
+    activeHls = { uri: resolved.server.conn.uri, token: resolved.server.accessToken, session };
     video.volume = volume;
     video.muted = muted;
     onTracks?.({
@@ -300,7 +340,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       selectedSubtitleId: subtitleId,
       subtitleDelivery: subtitleId ? 'burn' : 'none',
     });
-    const Hls = await loadHls();
+    const Hls = await hlsPromise;
     if (gen !== loadGen) return { mode: 'hls', quality };
     if (Hls?.isSupported?.()) {
       let retries = 0;
@@ -314,7 +354,6 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         fragLoadRetryDelay: 1000,
         xhrSetup: xhr => { xhr.withCredentials = false; },
       });
-      hls.on(Hls.Events.MANIFEST_PARSED, () => { if (gen === loadGen) onReady?.(); });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
         if (gen !== loadGen || !data?.fatal) return;
         if (retries < 3 && data.type === Hls.ErrorTypes.NETWORK_ERROR) { retries++; hls.startLoad(); return; }
@@ -326,8 +365,8 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = hlsUrl;
       video.addEventListener('loadedmetadata', () => {
+        if (gen !== loadGen) return;
         if (startPos > 0) video.currentTime = startPos;
-        if (gen === loadGen) onReady?.();
       }, { once: true });
       video.addEventListener('error', () => {
         if (gen === loadGen && !surface.isUbuPlayer()) onError?.('HLS stream failed to load.');
@@ -338,7 +377,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     return { mode: 'hls', quality };
   }
 
-  video.addEventListener('canplay', () => { if (!surface.isUbuPlayer()) onReady?.(); });
+  video.addEventListener('canplay', () => { if (!surface.isUbuPlayer()) fireReady(loadGen); });
   video.addEventListener('ended', () => { if (!surface.isUbuPlayer()) onEnded?.(); });
 
   return {
@@ -353,8 +392,9 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     getSubtitleMode: () => subtitleMode,
     getMeta: () => lastMeta,
     unlockAudio() {
-      const ctx = surface.ubuplayer()?.audioContext;
+      const ctx = getAudioContext();
       if (ctx?.state === 'suspended') void ctx.resume().catch(() => {});
+      if (!surface.isUbuPlayer() && video.paused) void video.play().catch(() => {});
     },
     setVolume(v, m) {
       volume = Math.max(0, Math.min(1, Number(v)));
@@ -393,8 +433,12 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       subtitleId = id || null;
       clearEmbeddedSubtitles();
       if (!current && !localFile) return;
-      if (surface.isUbuPlayer()) surface.ubuplayer().selectSubtitle(subtitleId);
-      else void open(current, { quality, audioId, subtitleId, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+      if (!localFile && subtitleMode === 'burn') {
+        void open(current, { quality, audioId, subtitleId, subtitleMode, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+        return;
+      }
+      if (surface.isUbuPlayer()) surface.ubuplayer().selectSubtitle(toUbuSubId(subtitleId));
+      else void open(current, { quality, audioId, subtitleId, subtitleMode, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
     },
     setSubtitleMode(nextMode, getTarget) {
       subtitleMode = nextMode === 'burn' ? 'burn' : 'auto';
@@ -410,6 +454,9 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       localFile = null;
       if (!current) { stop(); return; }
       void open(current, { localFile: null, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+    },
+    resetLocalFile() {
+      localFile = null;
     },
   };
 }
