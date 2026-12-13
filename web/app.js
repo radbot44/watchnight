@@ -181,19 +181,20 @@ const watchPlayer = createWatchPlayer({
     const endedVersion = st?.mediaVersion;
     if (!st?.media || !endedVersion) return;
     if (!st.hasNext && st.media.type === 'episode') {
-      const server = plexAdapter.findServer(st.media.originMachineId);
+      const server = servers.find(s => s.machineId === st.media.originMachineId);
       if (server) {
         const lookup = getNextEpisodeDescriptor(server, st.media, auth.user?.name || 'Viewer').catch(() => null);
         const timeout = new Promise(resolve => setTimeout(() => resolve(null), 1500));
         void Promise.race([lookup, timeout]).then(nextEp => {
-          if (roomClient?.getState()?.mediaVersion === endedVersion) {
-            roomClient.notifyEnded(nextEp);
+          const cur = roomClient?.getState();
+          if (!cur?.media || cur.mediaVersion === endedVersion) {
+            roomClient.notifyEnded(nextEp, endedVersion);
           }
         });
         return;
       }
     }
-    roomClient?.notifyEnded();
+    roomClient?.notifyEnded(null, endedVersion);
   },
 });
 watchPlayer.setVolume(prefs.volume / 100, prefs.muted);
@@ -407,23 +408,21 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
     const st = roomClient?.getState();
     if (!st) throw new Error('Not connected to room.');
     if (name === 'room.queue') {
-      const offset = Math.max(0, Number(params.args?.offset) || 0);
-      const limit = Math.max(1, Number(params.args?.limit) || 100);
-      const list = st.queue || [];
+      const res = await roomClient.requestCommand('queue.list', params.args || {}, opts);
+      seedArtworkList(res.items);
       return {
-        items: list.slice(offset, offset + limit),
-        total: list.length,
-        queueRevision: st.queueSummary?.queueRevision ?? 0,
+        items: res.items || [],
+        total: res.total ?? 0,
+        queueRevision: res.queueRevision ?? st.queueSummary?.queueRevision ?? 0,
       };
     }
     if (name === 'room.history') {
-      const offset = Math.max(0, Number(params.args?.offset) || 0);
-      const limit = Math.max(1, Number(params.args?.limit) || 100);
-      const list = st.history || [];
+      const res = await roomClient.requestCommand('queue.history.list', params.args || {}, opts);
+      seedArtworkList(res.items);
       return {
-        items: list.slice(offset, offset + limit),
-        total: list.length,
-        queueRevision: st.queueSummary?.queueRevision ?? 0,
+        items: res.items || [],
+        total: res.total ?? 0,
+        queueRevision: res.queueRevision ?? st.queueSummary?.queueRevision ?? 0,
       };
     }
     if (name === 'room.queue.command') {
@@ -760,13 +759,24 @@ function renderTransport() {
   }
 }
 
-function seedQueueArtwork(st) {
-  const all = [st?.media, ...(st?.queue || []), ...(st?.history || [])];
-  for (const item of all) {
+function seedArtworkList(items) {
+  if (!Array.isArray(items)) return;
+  for (const item of items) {
     if (item?.originMachineId && item?.ratingKey && item?.thumb) {
       plexAdapter.seedArt(item.originMachineId, item.ratingKey, item.thumb);
     }
   }
+}
+
+function seedQueueArtwork(st) {
+  seedArtworkList([
+    st?.media,
+    st?.queueSummary?.current,
+    st?.queueSummary?.next,
+    st?.queueSummary?.lastHistory,
+    st?.ending?.next,
+    st?.ending?.completed,
+  ]);
 }
 
 function notifyRoomReady(st) {

@@ -315,11 +315,11 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       send({ type: 'stream', available: false });
       onError?.(msg);
     },
-    notifyEnded(nextEpisode = null) {
-      if (state?.mediaVersion) {
+    notifyEnded(nextEpisode = null, mediaVersion = state?.mediaVersion) {
+      if (mediaVersion) {
         send({
           type: 'ended',
-          mediaVersion: state.mediaVersion,
+          mediaVersion,
           ...(nextEpisode ? { nextEpisode } : {}),
         });
       }

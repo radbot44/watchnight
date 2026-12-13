@@ -15,7 +15,7 @@ const EMPTY_TTL_MS = 6 * 3600_000;
 const HEARTBEAT_MS = 4_000;
 const ENDING_COUNTDOWN_MS = 10_000;
 const MAX_QUEUE = 100;
-const MAX_HISTORY = 150;
+const MAX_HISTORY = 50;
 const MEDIA_KEYS = [
   'guid', 'extraGuids', 'originMachineId', 'ratingKey', 'partKey', 'partSize',
   'container', 'videoCodec', 'audioCodec', 'width', 'height', 'bitrateKbps',
@@ -36,12 +36,12 @@ function sanitizeMedia(raw, addedBy) {
   for (const key of MEDIA_KEYS) {
     const v = raw[key];
     if (v == null) continue;
-    if (key === 'extraGuids') out.extraGuids = Array.isArray(v) ? v.map(x => safeStr(x, 160)).filter(Boolean).slice(0, 8) : [];
+    if (key === 'extraGuids') out.extraGuids = Array.isArray(v) ? v.map(x => safeStr(x, 80)).filter(Boolean).slice(0, 4) : [];
     else if (['partSize', 'width', 'height', 'bitrateKbps', 'year', 'durationMs', 'index'].includes(key)) {
       const n = Number(v);
       if (Number.isFinite(n) && n >= 0) out[key] = key === 'index' ? Math.floor(n) : n;
     } else {
-      const maxLen = key === 'summary' ? 360 : ['title', 'subtitle', 'grandparentTitle', 'parentTitle'].includes(key) ? 180 : 160;
+      const maxLen = key === 'summary' ? 240 : ['title', 'subtitle', 'grandparentTitle', 'parentTitle'].includes(key) ? 180 : 160;
       const s = safeStr(v, maxLen);
       if (s) out[key] = s;
     }
@@ -81,6 +81,7 @@ export class RoomDurableObject extends DurableObject {
     this.heartbeatTimer = null;
     this.ending = null;
     this.endingTimer = null;
+    this.lastEndedVersion = null;
     this.roomId = null;
     this.room = null;
     this.creatorName = 'Host';
@@ -129,11 +130,14 @@ export class RoomDurableObject extends DurableObject {
 
   async ensureLoaded(roomId) {
     if (this.loaded) return;
-    const saved = await this.ctx.storage.get('room');
+    const entries = await this.ctx.storage.get(['room', 'queue', 'history']);
+    const saved = entries.get('room');
+    const savedQueue = entries.get('queue');
+    const savedHistory = entries.get('history');
     this.roomId = saved?.roomId || roomId;
     this.creatorName = saved?.creatorName || 'Host';
-    this.queue = Array.isArray(saved?.queue) ? saved.queue : [];
-    this.history = Array.isArray(saved?.history) ? saved.history : [];
+    this.queue = Array.isArray(savedQueue) ? savedQueue : (Array.isArray(saved?.queue) ? saved.queue : []);
+    this.history = Array.isArray(savedHistory) ? savedHistory : (Array.isArray(saved?.history) ? saved.history : []);
     this.autoplay = saved?.autoplay ?? true;
     this.queueRevision = Number.isInteger(saved?.queueRevision) ? saved.queueRevision : 0;
     this.kickedUsers = new Set(Array.isArray(saved?.kickedUsers) ? saved.kickedUsers : []);
@@ -168,7 +172,7 @@ export class RoomDurableObject extends DurableObject {
 
   async save(room = this.room) {
     if (!room) return;
-    await this.ctx.storage.put('room', {
+    const metaDoc = {
       roomId: room.roomId,
       creatorId: room.creatorId,
       creatorName: this.creatorName || 'Host',
@@ -178,11 +182,10 @@ export class RoomDurableObject extends DurableObject {
       paused: Boolean(room.state?.paused),
       position: timelinePosition(room, this.clock.now()),
       savedAt: Date.now(),
-      queue: this.queue,
-      history: this.history,
       autoplay: this.autoplay,
       queueRevision: this.queueRevision,
-    });
+    };
+    await this.ctx.storage.put({ room: metaDoc, queue: this.queue, history: this.history });
   }
 
   async checkExpiry() {
@@ -262,6 +265,7 @@ export class RoomDurableObject extends DurableObject {
     if (this.sockets.size === 0) {
       this.syncHeartbeat();
       this.clearEnding();
+      this.lastEndedVersion = null;
       if (this.room) this.coordinator.delete(this.room.roomId);
       this.room = null;
       this.queue = [];
@@ -282,6 +286,7 @@ export class RoomDurableObject extends DurableObject {
       : Math.max(0, Math.min(duration || Infinity, Number(position) || 0));
     this.history.unshift({
       ...item,
+      summary: undefined,
       position: clamped,
       outcome,
       endedAt: Date.now(),
@@ -300,7 +305,10 @@ export class RoomDurableObject extends DurableObject {
   }
 
   loadMediaInStep(room, media, startPosition = 0) {
-    if (media) this.clearEnding();
+    if (media) {
+      this.clearEnding();
+      this.lastEndedVersion = null;
+    }
     const now = this.clock.now();
     room.media = media;
     room.mediaVersion = crypto.randomUUID();
@@ -334,8 +342,8 @@ export class RoomDurableObject extends DurableObject {
     const { waitingForReady, readiness } = snapshotReadiness(room);
     const position = timelinePosition(room, now);
     const currentDecorated = room.media ? decorateQueueItem(room.media, { position }) : null;
-    const queueDecorated = this.queue.map((item, rank) => decorateQueueItem(item, { rank, position: item.position || 0 }));
-    const historyDecorated = this.history.map(item => decorateQueueItem(item));
+    const nextDecorated = this.queue[0] ? decorateQueueItem(this.queue[0], { rank: 0, position: this.queue[0].position || 0 }) : null;
+    const lastHistoryDecorated = this.history[0] ? decorateQueueItem(this.history[0]) : null;
     return {
       type: 'state',
       roomId: room.roomId,
@@ -361,8 +369,6 @@ export class RoomDurableObject extends DurableObject {
             ...(this.ending.countdown ? { countdown: this.ending.countdown } : {}),
           }
         : null,
-      queue: queueDecorated,
-      history: historyDecorated,
       queueSummary: {
         queueLength: this.queue.length,
         historyLength: this.history.length,
@@ -371,8 +377,8 @@ export class RoomDurableObject extends DurableObject {
         queueRevision: this.queueRevision,
         autoplay: this.autoplay,
         current: currentDecorated,
-        next: queueDecorated[0] || null,
-        lastHistory: historyDecorated[0] || null,
+        next: nextDecorated,
+        lastHistory: lastHistoryDecorated,
       },
       state: {
         paused: room.state.paused,
@@ -416,8 +422,17 @@ export class RoomDurableObject extends DurableObject {
     if (request.method === 'POST' && url.pathname === '/init') {
       const { roomId } = await request.json();
       await this.ensureLoaded(roomId);
+      const existing = await this.ctx.storage.get('room');
+      if (this.room || existing?.creatorId || existing?.reservedAt || this.sockets.size > 0) {
+        return new Response('Room exists', { status: 409 });
+      }
       this.roomId = roomId;
-      await this.ctx.storage.put('room', { roomId, queue: this.queue, allHosts: this.allHosts, kickedUsers: [...this.kickedUsers] });
+      await this.ctx.storage.put('room', {
+        roomId,
+        reservedAt: Date.now(),
+        allHosts: this.allHosts,
+        kickedUsers: [...this.kickedUsers],
+      });
       await this.ctx.storage.setAlarm(Date.now() + EMPTY_TTL_MS);
       return Response.json({ ok: true });
     }
@@ -579,6 +594,27 @@ export class RoomDurableObject extends DurableObject {
         let ended = false;
         let shouldCountdown = false;
         await this.coordinator.step(this.room, room => {
+          if (
+            !room.media &&
+            !this.queue.length &&
+            this.ending?.state === 'finished' &&
+            msg.mediaVersion &&
+            msg.mediaVersion === this.lastEndedVersion &&
+            msg.nextEpisode
+          ) {
+            const offered = sanitizeMedia(msg.nextEpisode, actor.name);
+            if (offered) {
+              this.ending = {
+                state: 'offer',
+                completed: this.ending.completed,
+                next: decorateQueueItem(offered, { source: 'offer' }),
+                offerItem: offered,
+              };
+              room.revision++;
+              ended = true;
+            }
+            return;
+          }
           if (!room.media || room.mediaVersion !== msg.mediaVersion || room.state.paused) return;
           const pos = timelinePosition(room, this.clock.now());
           if (pos < (room.media.duration || 0) - 3) return;
@@ -586,6 +622,7 @@ export class RoomDurableObject extends DurableObject {
           const completed = decorateQueueItem(this.history[0], { entryId: this.history[0].id });
           const nextQueued = this.queue[0] ? decorateQueueItem(this.queue[0], { source: 'queue' }) : null;
           const offered = !nextQueued && msg.nextEpisode ? sanitizeMedia(msg.nextEpisode, actor.name) : null;
+          this.lastEndedVersion = room.mediaVersion;
           this.queueRevision++;
           this.clearEnding();
           this.loadMediaInStep(room, null);
@@ -699,6 +736,24 @@ export class RoomDurableObject extends DurableObject {
           replyOk();
           return;
         }
+        if (action === 'queue.list') {
+          const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+          const limit = Math.max(1, Math.min(MAX_QUEUE, Math.floor(Number(args.limit) || 100)));
+          const items = this.queue
+            .slice(offset, offset + limit)
+            .map((item, i) => decorateQueueItem(item, { rank: offset + i, position: item.position || 0 }));
+          replyOk({ items, total: this.queue.length, queueRevision: this.queueRevision });
+          return;
+        }
+        if (action === 'queue.history.list') {
+          const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+          const limit = Math.max(1, Math.min(MAX_QUEUE, Math.floor(Number(args.limit) || 100)));
+          const items = this.history
+            .slice(offset, offset + limit)
+            .map(item => decorateQueueItem(item));
+          replyOk({ items, total: this.history.length, queueRevision: this.queueRevision });
+          return;
+        }
         if (action === 'queue.offer.start') {
           if (!Policy.allowed(this.room, actor.userId, 'addQueue') || !Policy.allowed(this.room, actor.userId, 'playPause')) {
             replyErr('Starting continuation requires queue and playback permissions.', 403);
@@ -735,7 +790,7 @@ export class RoomDurableObject extends DurableObject {
           let err = '';
           await this.coordinator.step(this.room, room => {
             const list = [...valid];
-            if (!room.media && list.length) {
+            if (!room.media && this.queue.length === 0 && list.length) {
               const first = list.shift();
               this.loadMediaInStep(room, first, 0);
               added++;
@@ -749,6 +804,7 @@ export class RoomDurableObject extends DurableObject {
             if (toPush.length < list.length) truncated = true;
             if (toPush.length) {
               this.queue.push(...toPush);
+              this.syncEndingWithQueue();
               added += toPush.length;
             }
             if (added > 0) {
@@ -773,7 +829,7 @@ export class RoomDurableObject extends DurableObject {
           const startPos = action === 'queue.playNow' ? Number(args.startPosition) || 0 : 0;
           let err = '';
           await this.coordinator.step(this.room, room => {
-            if (action === 'queue.playNow' || !room.media) {
+            if (action === 'queue.playNow' || (!room.media && this.queue.length === 0)) {
               if (room.media) this.pushHistory(room.media, 'interrupted', timelinePosition(room, this.clock.now()));
               this.queueRevision++;
               this.loadMediaInStep(room, item, startPos);
@@ -781,6 +837,7 @@ export class RoomDurableObject extends DurableObject {
               err = `Queue limit reached (maximum ${MAX_QUEUE} upcoming items).`;
             } else {
               this.queue.push(item);
+              this.syncEndingWithQueue();
               this.queueRevision++;
               room.revision++;
             }
@@ -811,6 +868,7 @@ export class RoomDurableObject extends DurableObject {
             if (fromIndex === targetRank) return;
             const [item] = this.queue.splice(fromIndex, 1);
             this.queue.splice(targetRank, 0, item);
+            this.syncEndingWithQueue();
             this.queueRevision++;
             room.revision++;
           });
@@ -927,6 +985,7 @@ export class RoomDurableObject extends DurableObject {
                 const j = Math.floor(Math.random() * (i + 1));
                 [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
               }
+              this.syncEndingWithQueue();
               this.queueRevision++;
               room.revision++;
             });

@@ -232,12 +232,17 @@ export function buildMediaDescriptor(server, meta, addedBy) {
   };
 }
 
-export async function getEpisodesForContainer(server, ratingKey, type, addedBy, limit = 100) {
+const EPISODE_LIST_QUERY = '?includeGuids=1&excludeElements=Role,Director,Writer,Producer,Country,Similar,Rating,UltraBlurColors,Field';
+
+export async function getEpisodesForContainer(server, ratingKey, type, addedBy, limit = 102) {
   const path = type === 'season'
-    ? `/library/metadata/${ratingKey}/children`
-    : `/library/metadata/${ratingKey}/allLeaves`;
+    ? `/library/metadata/${ratingKey}/children${EPISODE_LIST_QUERY}`
+    : `/library/metadata/${ratingKey}/allLeaves${EPISODE_LIST_QUERY}`;
   const data = await plexJson(server, path);
-  const rows = (data.MediaContainer?.Metadata || []).filter(m => m.type === 'episode');
+  const rawRows = (data.MediaContainer?.Metadata || []).filter(m => m.type === 'episode');
+  const rows = type === 'show' && rawRows.some(m => Number(m.parentIndex) > 0)
+    ? rawRows.filter(m => Number(m.parentIndex) !== 0)
+    : rawRows;
   const out = [];
   for (const row of rows) {
     if (out.length >= limit) break;
@@ -256,10 +261,13 @@ export async function getNextEpisodeDescriptor(server, currentMedia, addedBy) {
     const parentKey = meta?.grandparentRatingKey || meta?.parentRatingKey;
     if (!parentKey) return null;
     const path = meta.grandparentRatingKey
-      ? `/library/metadata/${parentKey}/allLeaves`
-      : `/library/metadata/${parentKey}/children`;
+      ? `/library/metadata/${parentKey}/allLeaves${EPISODE_LIST_QUERY}`
+      : `/library/metadata/${parentKey}/children${EPISODE_LIST_QUERY}`;
     const data = await plexJson(server, path);
-    const rows = (data.MediaContainer?.Metadata || []).filter(m => m.type === 'episode');
+    const excludeSpecials = Number(meta.parentIndex) > 0;
+    const rows = (data.MediaContainer?.Metadata || []).filter(
+      r => r.type === 'episode' && (!excludeSpecials || Number(r.parentIndex) !== 0),
+    );
     const idx = rows.findIndex(r => String(r.ratingKey) === String(currentMedia.ratingKey));
     if (idx < 0 || idx + 1 >= rows.length) return null;
     const nextRow = rows[idx + 1];
