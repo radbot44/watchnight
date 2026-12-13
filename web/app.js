@@ -46,7 +46,7 @@ function fmtTime(sec) {
 
 function parseRoomCode(input) {
   const s = String(input || '').trim();
-  const m = /\/r\/([23456789a-hjkmnp-z]{6,16})/i.exec(s) || /^([23456789a-hjkmnp-z]{6,16})$/i.exec(s);
+  const m = /\/r\/([a-z0-9]{6,16})/i.exec(s) || /^([a-z0-9]{6,16})$/i.exec(s);
   return m ? m[1].toLowerCase() : '';
 }
 

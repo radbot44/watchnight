@@ -1,7 +1,7 @@
 export { RoomDurableObject } from './room-do.mjs';
 
 const CODE_CHARS = '23456789abcdefghijkmnpqrstuvwxyz';
-const ROOM_RE = /^[23456789a-hjkmnp-z]{6,16}$/;
+const ROOM_RE = new RegExp(`^[${CODE_CHARS}]{6,16}$`);
 
 function makeRoomCode() {
   const bytes = new Uint8Array(8);
