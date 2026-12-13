@@ -1,12 +1,15 @@
 {
   "name": "watchnight",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "stage": "node scripts/stage-assets.mjs",
     "dev": "node scripts/stage-assets.mjs && wrangler dev",
     "deploy": "node scripts/stage-assets.mjs && wrangler deploy"
+  },
+  "dependencies": {
+    "hls.js": "^1.5.20"
   },
   "devDependencies": {
     "wrangler": "^4"
