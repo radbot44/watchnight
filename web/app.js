@@ -309,6 +309,7 @@ const library = mountLibrary($('library-content'), {
   },
 });
 
+let shareCopyTimer = null;
 const shareDialog = uburoomShare.mount({
   request: async action => {
     if (action === 'room.share') {
@@ -329,6 +330,12 @@ const shareDialog = uburoomShare.mount({
       return;
     }
     await navigator.clipboard?.writeText(url);
+    const btn = $('room-share-copy');
+    if (btn) {
+      clearTimeout(shareCopyTimer);
+      setBtn(btn, 'check', 'Copied');
+      shareCopyTimer = setTimeout(() => setBtn(btn, 'copy', 'Copy'), 1800);
+    }
   },
   openLink: url => window.open(url, '_blank', 'noopener,noreferrer'),
   canNativeShare: Boolean(navigator.share),
