@@ -114,12 +114,17 @@
   }
   .wn-full-btn {
     width: 100%;
+    display: inline-flex;
+    align-items: center;
     justify-content: center;
+    gap: var(--space-8);
   }
   .wn-plex-img {
     width: 20px;
     height: 20px;
     border-radius: var(--radius-4);
+    display: block;
+    flex: none;
   }
   .wn-error-line {
     margin: 0;
@@ -127,9 +132,21 @@
     font-size: var(--font-size-14);
   }
 
-  .wn-all-hosts {
-    font-size: var(--font-size-14);
-    white-space: nowrap;
+  span.room-viewer-count {
+    cursor: default;
+  }
+  span.room-viewer-count:hover:not(:disabled) {
+    background: transparent;
+    color: var(--muted);
+  }
+
+  body.idle-player:not(.theater):not(.immersive) .stage:not(:fullscreen) {
+    aspect-ratio: auto;
+    min-height: 260px;
+  }
+  body.idle-player:not(.theater):not(.immersive) .stage:not(:fullscreen) .empty-stage {
+    max-height: none;
+    padding: 48px var(--space-14) 56px;
   }
 
   .wn-ready-dot {

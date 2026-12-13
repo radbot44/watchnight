@@ -25,6 +25,7 @@
     <link rel="modulepreload" href="/ubuplayer.js" />
     <link rel="modulepreload" href="/watch-library.js" />
     <link rel="modulepreload" href="/watch-player-ui.js" />
+    <link rel="modulepreload" href="/watch-queue-ui.js" />
     <link rel="modulepreload" href="/shared/icons-data.mjs" />
   </head>
   <body id="watch-body" class="idle-player">
@@ -53,6 +54,7 @@
         </button>
         <div class="account-actions">
           <span id="room-status" class="wn-room-status" hidden></span>
+          <button id="room-reconnect" class="quiet watch-control" type="button" hidden>Reconnect</button>
           <button
             id="theme-toggle"
             class="appearance-toggle"
@@ -481,26 +483,19 @@
                 </section>
               </div>
               <div class="current-room-bar below-video room-bar watch-control-group" id="room-bar">
-                <label id="all-hosts-row" class="watch-switch-label wn-all-hosts" hidden>
-                  <input id="all-hosts-switch" type="checkbox" role="switch" class="watch-switch" checked />
-                  <span>Everyone can control</span>
-                </label>
+                <div id="all-hosts-row" class="watch-switch-pill wn-all-hosts" hidden>
+                  <label class="watch-switch-pill-body">
+                    <span class="watch-switch-pill-label">Everyone can control</span>
+                    <input id="all-hosts-switch" type="checkbox" role="switch" class="watch-switch watch-switch-small" checked />
+                  </label>
+                </div>
                 <button id="close-room" class="quiet watch-control watch-control-responsive" type="button" aria-label="Leave room" title="Leave room"></button>
               </div>
             </div>
           </section>
 
           <section id="queue-panel" class="queue-panel below-video card section-tab-inactive" aria-label="Queue">
-            <div id="queue-content" class="queue-content queue-is-empty queue-no-current queue-no-entries">
-              <header class="queue-header watch-panel-header" aria-label="Queue controls">
-                <h2 class="queue-heading watch-panel-heading">
-                  <span id="queue-symbol" class="watch-panel-symbol" aria-hidden="true"></span>
-                  <span id="queue-title" class="watch-panel-title">Queue</span>
-                </h2>
-                <span id="queue-up-next" class="queue-up-next" hidden></span>
-              </header>
-              <div id="queue-body" class="queue-body"></div>
-            </div>
+            <div id="queue-content" class="queue-content queue-is-empty queue-no-current queue-no-entries"></div>
           </section>
         </div>
       </section>

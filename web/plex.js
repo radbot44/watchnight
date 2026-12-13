@@ -218,6 +218,9 @@ export function buildMediaDescriptor(server, meta, addedBy) {
     bitrateKbps: Number(media.bitrate) || 0,
     title: meta.title || 'Untitled',
     subtitle,
+    grandparentTitle: meta.grandparentTitle || undefined,
+    parentTitle: meta.parentTitle || undefined,
+    index: Number.isInteger(meta.index) ? meta.index : undefined,
     type: meta.type || '',
     thumb,
     year: Number(meta.year) || undefined,
@@ -488,5 +491,13 @@ export function createPlexLibraryAdapter(getServers) {
     return res.blob();
   }
 
-  return { request, artwork, findServer };
+  function seedArt(serverId, itemId, thumb) {
+    if (!serverId || !itemId || !thumb) return;
+    const k = `${serverId}:${itemId}`;
+    const existing = artCache.get(k);
+    if (existing?.poster) return;
+    cacheArt(serverId, itemId, { ...(existing || {}), poster: thumb });
+  }
+
+  return { request, artwork, findServer, seedArt };
 }

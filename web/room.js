@@ -38,6 +38,15 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
   let reconnectTimer = null;
   let clockTimer = null;
   const pendingPings = new Map();
+  const pendingCommands = new Map();
+
+  function rejectPendingCommands(message) {
+    for (const entry of pendingCommands.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(message));
+    }
+    pendingCommands.clear();
+  }
 
   const videoAdapter = createVideoElementAdapter(video);
   let cachedUbu = null;
@@ -151,10 +160,15 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
 
   function connect() {
     if (closed) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(`${proto}//${location.host}/api/rooms/${encodeURIComponent(roomId)}/ws`);
+    const socket = new WebSocket(`${proto}//${location.host}/api/rooms/${encodeURIComponent(roomId)}/ws`);
+    ws = socket;
     onConnection?.('connecting');
-    ws.addEventListener('open', () => {
+    socket.addEventListener('open', () => {
+      if (ws !== socket) return;
       onConnection?.('connected');
       send({ type: 'join', viewerSecret, viewerId, displayName });
       pingClock();
@@ -163,13 +177,28 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       clearInterval(clockTimer);
       clockTimer = setInterval(pingClock, 4000);
     });
-    ws.addEventListener('message', ev => {
+    socket.addEventListener('message', ev => {
+      if (ws !== socket) return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'ping') {
+        send({ type: 'pong', t: msg.t });
+        return;
+      }
       if (msg.type === 'clock') {
         const req = pendingPings.get(msg.clientSentAt);
         pendingPings.delete(msg.clientSentAt);
         if (req) clock.add(req, msg);
+        return;
+      }
+      if (msg.type === 'ack' && msg.reqId) {
+        const entry = pendingCommands.get(msg.reqId);
+        if (entry) {
+          pendingCommands.delete(msg.reqId);
+          clearTimeout(entry.timer);
+          if (msg.ok) entry.resolve(msg);
+          else entry.reject(Object.assign(new Error(msg.message || 'Command failed.'), { status: msg.status || 400 }));
+        }
         return;
       }
       if (msg.type === 'error') { onError?.(msg.message); return; }
@@ -177,12 +206,19 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
         closed = true;
         clearTimeout(reconnectTimer);
         clearInterval(clockTimer);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        window.removeEventListener('online', onOnline);
+        rejectPendingCommands('You were removed from the room.');
         watchPlayer.stop();
         sync.close();
         (onKicked || onError)?.('You were removed from the room.');
         return;
       }
       if (msg.type === 'state') {
+        if (!msg.you) {
+          try { socket.close(4002, 'Not in room'); } catch {}
+          return;
+        }
         const prevMediaVersion = state?.mediaVersion;
         const prevReadiness = state?.readinessVersion;
         sync.transition(msg);
@@ -205,9 +241,12 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
         }
       }
     });
-    ws.addEventListener('close', () => {
+    socket.addEventListener('close', () => {
+      if (ws !== socket) return;
+      ws = null;
       clearInterval(clockTimer);
       pendingPings.clear();
+      rejectPendingCommands('Connection lost.');
       lastReadinessReported = '';
       if (!closed) {
         onConnection?.('disconnected');
@@ -216,6 +255,35 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     });
   }
 
+  function reconnect() {
+    if (closed) return;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    clearInterval(clockTimer);
+    if (ws) {
+      const stale = ws;
+      ws = null;
+      try { stale.close(4000, 'Reconnect'); } catch {}
+    }
+    connect();
+  }
+
+  function onVisibilityChange() {
+    if (closed || document.visibilityState !== 'visible') return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      pingClock();
+    } else if (!ws || ws.readyState === WebSocket.CLOSED) {
+      connect();
+    }
+  }
+
+  function onOnline() {
+    if (closed) return;
+    if (!ws || ws.readyState === WebSocket.CLOSED) connect();
+  }
+
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('online', onOnline);
   connect();
 
   return {
@@ -259,10 +327,31 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       if (t.valid) payload.expiresAt = Math.round(t.serverTime + 2500);
       send(payload);
     },
+    requestCommand(action, args = {}, { timeoutMs = 15000 } = {}) {
+      if (!state || !ws || ws.readyState !== WebSocket.OPEN) {
+        return Promise.reject(new Error('Not connected to room.'));
+      }
+      const reqId = crypto.randomUUID().slice(0, 12);
+      const t = clock.read();
+      const payload = { type: 'command', reqId, action, args, epoch: state.epoch };
+      if (t.valid) payload.expiresAt = Math.round(t.serverTime + 2500);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingCommands.delete(reqId);
+          reject(new Error('Command timed out.'));
+        }, timeoutMs);
+        pendingCommands.set(reqId, { resolve, reject, timer });
+        send(payload);
+      });
+    },
+    reconnect,
     close() {
       closed = true;
       clearTimeout(reconnectTimer);
       clearInterval(clockTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
+      rejectPendingCommands('Left room.');
       sync.close();
       try { ws?.close(1000, 'Leave'); } catch {}
     },

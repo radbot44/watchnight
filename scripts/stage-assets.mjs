@@ -39,6 +39,7 @@ for (const rel of [
   'watch-player-ui.js',
   'watch-subtitles.js',
   'watch-sidebar.js',
+  'watch-queue-ui.js',
   'watch-library.js',
   'watch-library-choices.js',
   'watch-library-details.js',

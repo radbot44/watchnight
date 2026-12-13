@@ -1,14 +1,10 @@
+import { generateWord } from '../upstream/uburoom/shared/ubumfa.mjs';
 export { RoomDurableObject } from './room-do.mjs';
 
-const CODE_CHARS = '23456789abcdefghijkmnpqrstuvwxyz';
-const ROOM_RE = new RegExp(`^[${CODE_CHARS}]{6,16}$`);
+const ROOM_RE = /^[a-z0-9]{6,16}$/;
 
 function makeRoomCode() {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  let out = '';
-  for (const b of bytes) out += CODE_CHARS[b % CODE_CHARS.length];
-  return out;
+  return generateWord(6).toLowerCase();
 }
 
 export default {
