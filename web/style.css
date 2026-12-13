@@ -28,15 +28,51 @@
     display: none;
   }
 
-  .wn-brand-btn {
+  .wn-brand {
     display: inline-flex;
     align-items: baseline;
     gap: var(--space-7);
+    flex-shrink: 0;
+    line-height: 1;
+  }
+  .wn-brand-btn {
+    display: inline-flex;
+    align-items: baseline;
     background: none;
-    padding: var(--space-4) var(--space-6) var(--space-4) 0;
+    padding: var(--space-4) var(--space-2) var(--space-4) 0;
     border-radius: var(--radius-8);
     flex-shrink: 0;
     line-height: 1;
+  }
+  .wn-brand-uburoom {
+    display: inline-flex;
+    align-items: baseline;
+    text-decoration: none;
+    border-radius: var(--radius-6);
+    opacity: 0.92;
+  }
+  .wn-brand-uburoom:hover {
+    opacity: 1;
+  }
+  .account-actions a.wn-github-link {
+    background: transparent;
+    color: var(--muted);
+    gap: var(--space-6);
+    padding: 0 var(--space-10);
+    min-height: var(--watch-control-height);
+    border-radius: var(--radius-10);
+    font-size: var(--font-size-14);
+    font-weight: 500;
+  }
+  .account-actions a.wn-github-link:hover {
+    background: var(--elevated);
+    color: var(--text);
+  }
+  .account-actions a.wn-github-link svg {
+    width: var(--space-18);
+    height: var(--space-18);
+    display: block;
+    flex: none;
   }
   .wn-brand-title {
     font-family: var(--font-heading);
@@ -100,19 +136,6 @@
     flex-direction: column;
     gap: var(--space-16);
     text-align: left;
-  }
-  .wn-lobby-hero {
-    display: flex;
-    align-items: center;
-    gap: var(--space-12);
-  }
-  .wn-lobby-mark {
-    width: var(--space-44);
-    height: auto;
-    aspect-ratio: 298.99 / 249.1061;
-    flex: none;
-    display: block;
-    color: var(--text);
   }
   .wn-lobby-heading {
     margin: 0;
@@ -209,39 +232,44 @@
     font-size: var(--font-size-14);
     line-height: 1.45;
   }
-  .wn-library-empty {
-    min-height: 220px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-10);
-    text-align: center;
-    padding: var(--space-28) var(--space-16);
+  #room-column,
+  #library-panel {
+    transition: opacity 0.2s ease;
   }
-  .wn-library-empty[hidden] {
+  html:not([data-signed-in='true']) :is(#room-column, #library-panel, #section-tabs, #mobile-section-tabs) {
+    opacity: 0.42;
+    pointer-events: none;
+    user-select: none;
+  }
+  .wn-library-preview {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: var(--space-14);
+    padding: var(--space-8) 0 var(--space-4);
+  }
+  .wn-library-preview[hidden] {
     display: none;
   }
-  .wn-library-empty-icon {
-    color: var(--muted);
-    display: inline-flex;
+  .wn-preview-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
   }
-  .wn-library-empty-icon svg {
-    width: var(--space-36);
-    height: var(--space-36);
-    display: block;
+  .wn-preview-poster {
+    background: var(--elevated);
+    border-radius: var(--radius-10);
+    aspect-ratio: 2 / 3;
   }
-  .wn-library-empty-title {
-    margin: 0;
-    font-size: var(--font-size-16);
-    font-weight: 600;
-    color: var(--text);
+  .wn-preview-bar {
+    height: var(--space-10);
+    width: 74%;
+    border-radius: var(--radius-4);
+    background: var(--elevated);
   }
-  .wn-library-empty-hint {
-    margin: 0;
-    max-width: 38ch;
-    font-size: var(--font-size-14);
-    color: var(--muted);
+  .wn-preview-bar-short {
+    height: var(--space-8);
+    width: 42%;
+    opacity: 0.6;
   }
 
   span.room-viewer-count {
@@ -282,12 +310,29 @@
 }
 
 @layer layout {
+  body[data-layout='phone'] .wn-github-label {
+    display: none;
+  }
+  body[data-layout='phone'] .account-actions a.wn-github-link {
+    width: var(--watch-control-height);
+    padding: 0;
+  }
   @media (max-width: 700px) {
     .wn-brand-title {
       font-size: 21px;
     }
     .wn-uburoom-wordmark {
       height: 18px;
+    }
+    .wn-github-label {
+      display: none;
+    }
+    .account-actions a.wn-github-link {
+      width: var(--watch-control-height);
+      padding: 0;
+    }
+    .wn-preview-card:nth-child(n + 4) {
+      display: none;
     }
     body.outside-room:not(.immersive) .stage:not(:fullscreen) {
       min-height: 0;

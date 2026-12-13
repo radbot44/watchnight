@@ -128,7 +128,6 @@ setBtn($('section-tab-media'), 'clapperboard', 'Media');
 $('lobby-icon-stream').replaceChildren(icon(document, 'clapperboard'));
 $('lobby-icon-friends').replaceChildren(icon(document, 'users'));
 $('lobby-icon-privacy').replaceChildren(icon(document, 'lock'));
-$('library-signed-out-icon').replaceChildren(icon(document, 'clapperboard'));
 
 const prefs = loadPrefs();
 let auth = getStoredAuth();
@@ -757,33 +756,17 @@ function rejectRoomReady(err) {
 function syncQueueEmptyActions(signedIn, inRoom) {
   const actions = document.querySelector('#queue-empty-screen .queue-empty-actions');
   if (!actions) return;
-  let signinBtn = $('queue-signin-btn');
-  if (!signinBtn) {
-    signinBtn = document.createElement('button');
-    signinBtn.id = 'queue-signin-btn';
-    signinBtn.className = 'quiet';
-    signinBtn.type = 'button';
-    signinBtn.textContent = 'Sign in with Plex';
-    signinBtn.onclick = () => {
-      const target = $('plex-signin-btn');
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        target.focus();
-        target.click();
-      }
-    };
-    actions.prepend(signinBtn);
-  }
-  const allOtherBtns = [...actions.querySelectorAll('button')].filter(b => b !== signinBtn);
-  const browseBtn = allOtherBtns.find(b => b.getAttribute('aria-label') === 'Browse media' || b.textContent?.trim() === 'Browse media');
+  const browseBtn = [...actions.querySelectorAll('button')].find(
+    b => b.getAttribute('aria-label') === 'Browse media' || b.textContent?.trim() === 'Browse media',
+  );
   if (inRoom) {
-    signinBtn.hidden = true;
+    actions.hidden = false;
     if (browseBtn) browseBtn.hidden = false;
     return;
   }
   const titleEl = document.querySelector('#queue-empty-screen .queue-empty-title');
   if (titleEl) titleEl.textContent = 'Queue is empty';
-  signinBtn.hidden = signedIn;
+  actions.hidden = !signedIn;
   if (browseBtn) {
     browseBtn.hidden = !signedIn;
     browseBtn.disabled = !signedIn;
