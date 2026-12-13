@@ -166,45 +166,13 @@
     color: var(--error);
     font-size: var(--font-size-14);
   }
-  .wn-lobby-features {
-    list-style: none;
-    margin: var(--space-4) 0 0;
-    padding: var(--space-16) 0 0;
-    border-top: var(--space-1) solid var(--border);
-    display: grid;
-    gap: var(--space-12);
-  }
-  .wn-lobby-feature {
-    display: grid;
-    grid-template-columns: var(--space-20) minmax(0, 1fr);
-    gap: var(--space-10);
-    align-items: start;
-  }
-  .wn-lobby-feature-icon {
-    color: var(--primary);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--space-20);
-    height: var(--space-20);
-    margin-top: var(--space-2);
-  }
-  .wn-lobby-feature-icon svg {
-    width: var(--space-18);
-    height: var(--space-18);
-    display: block;
-  }
-  .wn-lobby-feature-copy {
+  .wn-lobby-note {
     font-size: var(--font-size-12);
-    line-height: 1.45;
+    line-height: 1.5;
     color: var(--muted);
+    margin: 0;
   }
-  .wn-lobby-feature-copy strong {
-    color: var(--text);
-    font-weight: 600;
-    margin-right: var(--space-4);
-  }
-  .wn-lobby-feature-copy a {
+  .wn-lobby-note a {
     color: var(--accent-text);
     text-decoration: underline;
     text-underline-offset: var(--space-2);

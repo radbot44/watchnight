@@ -91,9 +91,9 @@
                       <circle cx="737.35" cy="634.45" r="48.3813" fill="none" stroke="currentColor" stroke-width="35.3374" />
                       <line x1="601.9475" x2="753.8625" y1="743.0031" y2="743.0031" stroke="var(--secondary)" stroke-width="53.0061" stroke-linecap="butt" />
                     </svg>
-                    <h1 id="lobby-heading" class="wn-lobby-heading">Watch Plex together, in sync.</h1>
+                    <h1 id="lobby-heading" class="wn-lobby-heading">Watch your Plex library with friends</h1>
                   </div>
-                  <p id="lobby-pitch" class="wn-lobby-pitch">Start a watch party from your Plex library and drop a link in chat. Media streams straight between each browser and Plex—WatchNight only syncs the timeline and never sees your token or video.</p>
+                  <p id="lobby-pitch" class="wn-lobby-pitch">Pick a movie or show, send friends a room link, and watch together. Everyone streams straight from a shared Plex server—or their own library if they have the same title—while WatchNight keeps play, pause, and scrubbing in time.</p>
                   <div id="lobby-signed-out" class="wn-lobby-actions">
                     <button id="plex-signin-btn" class="primary wn-signin-btn" type="button">
                       <img src="/assets/plex-icon.png" alt="" class="wn-plex-img" />
@@ -101,36 +101,14 @@
                     </button>
                   </div>
                   <div id="lobby-signed-in" class="wn-lobby-actions wn-lobby-actions-row" hidden>
-                    <button id="create-room-btn" class="primary wn-create-btn" type="button">Start a WatchNight</button>
+                    <button id="create-room-btn" class="primary wn-create-btn" type="button">Start a room</button>
                     <form id="join-form" class="wn-join-row">
                       <input id="join-input" type="text" placeholder="Room code or link" autocomplete="off" />
                       <button class="quiet" type="submit">Join</button>
                     </form>
                   </div>
                   <p id="lobby-error" class="wn-error-line" role="alert" hidden></p>
-                  <ul class="wn-lobby-features">
-                    <li class="wn-lobby-feature">
-                      <span id="lobby-icon-direct" class="wn-lobby-feature-icon" aria-hidden="true"></span>
-                      <div class="wn-lobby-feature-copy">
-                        <strong>Direct Play &amp; mobile HLS</strong>
-                        <span>Plays MKV, HDR/Dolby Vision, and ASS subtitles in-browser via UbuPlayer, or Plex HLS on cellular.</span>
-                      </div>
-                    </li>
-                    <li class="wn-lobby-feature">
-                      <span id="lobby-icon-libraries" class="wn-lobby-feature-icon" aria-hidden="true"></span>
-                      <div class="wn-lobby-feature-copy">
-                        <strong>Shared or matched libraries</strong>
-                        <span>Friends sign in with Plex to stream from a shared server or match the same title on their own.</span>
-                      </div>
-                    </li>
-                    <li class="wn-lobby-feature">
-                      <span id="lobby-icon-auth" class="wn-lobby-feature-icon" aria-hidden="true"></span>
-                      <div class="wn-lobby-feature-copy">
-                        <strong>Browser-only auth</strong>
-                        <span>Your Plex login stays in local storage. Need guest links without Plex accounts? <a href="https://uburoom.com" target="_blank" rel="noopener noreferrer">Self-host uburoom</a></span>
-                      </div>
-                    </li>
-                  </ul>
+                  <p id="lobby-note" class="wn-lobby-note">Video plays straight from Plex to your browser, and your Plex login stays on your device. Want friends to join without a Plex account, or watch local uploads and YouTube? Run your own <a href="https://uburoom.com" target="_blank" rel="noopener noreferrer">uburoom</a>.</p>
                 </div>
               </div>
 
@@ -489,8 +467,8 @@
             </header>
             <div id="library-signed-out" class="wn-library-empty">
               <span id="library-signed-out-icon" class="wn-library-empty-icon" aria-hidden="true"></span>
-              <h3 class="wn-library-empty-title">Sign in to browse your Plex media</h3>
-              <p class="wn-library-empty-hint">Your movies, shows, and WatchNight shelves appear here once connected.</p>
+              <h3 class="wn-library-empty-title">Sign in to browse your library</h3>
+              <p class="wn-library-empty-hint">Your Plex movies and shows will show up here.</p>
             </div>
             <div id="library-content" class="library-content"></div>
           </section>
