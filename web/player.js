@@ -228,15 +228,42 @@ export function createWatchPlayer({ video, stage, cueBox, onTracks, onError, onR
     const Hls = await loadHls();
     if (gen !== loadGen) return { mode: 'hls', quality };
     if (Hls?.isSupported?.()) {
-      hls = new Hls({ enableWorker: true, startPosition: startPos, xhrSetup: xhr => { xhr.withCredentials = false; } });
+      let retries = 0;
+      hls = new Hls({
+        enableWorker: true,
+        startPosition: startPos,
+        manifestLoadTimeOut: 20_000,
+        levelLoadTimeOut: 20_000,
+        fragLoadTimeOut: 30_000,
+        fragLoadMaxRetry: 8,
+        fragLoadRetryDelay: 1000,
+        xhrSetup: xhr => { xhr.withCredentials = false; },
+      });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (gen === loadGen) onReady?.();
+      });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
-        if (gen === loadGen && data?.fatal) onError?.('HLS stream failed to load.');
+        if (gen !== loadGen || !data?.fatal) return;
+        if (retries < 3 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          retries++;
+          hls.startLoad();
+          return;
+        }
+        if (retries < 3 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          retries++;
+          hls.recoverMediaError();
+          return;
+        }
+        onError?.('HLS stream failed to load.');
       });
       hls.loadSource(hlsUrl);
       hls.attachMedia(video);
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = hlsUrl;
-      if (startPos > 0) video.addEventListener('loadedmetadata', () => { video.currentTime = startPos; }, { once: true });
+      video.addEventListener('loadedmetadata', () => {
+        if (startPos > 0) video.currentTime = startPos;
+        if (gen === loadGen) onReady?.();
+      }, { once: true });
     } else {
       onError?.('HLS playback is not supported in this browser.');
     }

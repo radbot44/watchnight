@@ -158,7 +158,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, onState, on
       setTimeout(pingClock, 250);
       setTimeout(pingClock, 500);
       clearInterval(clockTimer);
-      clockTimer = setInterval(pingClock, 5000);
+      clockTimer = setInterval(pingClock, 4000);
     });
     ws.addEventListener('message', ev => {
       let msg;
@@ -207,14 +207,25 @@ export function createRoomClient({ roomId, displayName, watchPlayer, onState, on
   return {
     getState: () => state,
     expectedPosition,
+    initialPosition() {
+      const exp = expectedPosition();
+      if (Number.isFinite(exp)) return exp;
+      if (!state?.media) return 0;
+      const base = Number(state.state?.position) || 0;
+      if (state.state?.paused) return base;
+      const elapsed = Math.max(0, (performance.now() - receivedAt) / 1000);
+      return Math.min(state.media.duration || base, base + elapsed);
+    },
     markMediaLoaded(version) {
       mediaLoadedVersion = version;
       playbackError = '';
+      send({ type: 'stream', available: true });
       void reportReadiness();
       void sync.synchronize();
     },
     markMediaError(msg) {
       playbackError = msg;
+      send({ type: 'stream', available: false });
       onError?.(msg);
     },
     notifyEnded() {
@@ -229,8 +240,9 @@ export function createRoomClient({ roomId, displayName, watchPlayer, onState, on
     sendCommand(action, args = {}) {
       if (!state) return;
       const t = clock.read();
-      const now = t.valid ? t.serverTime : state.serverNow;
-      send({ type: 'command', action, args, epoch: state.epoch, expiresAt: Math.round(now + 2500) });
+      const payload = { type: 'command', action, args, epoch: state.epoch };
+      if (t.valid) payload.expiresAt = Math.round(t.serverTime + 2500);
+      send(payload);
     },
     close() {
       closed = true;

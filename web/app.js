@@ -84,8 +84,13 @@ const watchPlayer = createWatchPlayer({
   stage: $('stage'),
   cueBox: $('subtitle-cues'),
   onTracks: renderTrackSelectors,
-  onError: msg => showStageStatus(msg),
+  onError: msg => {
+    roomClient?.markMediaError(msg);
+    showStageStatus(msg);
+  },
   onReady: () => {
+    showStageStatus('');
+    showRoomStatus('');
     const st = roomClient?.getState();
     if (st?.mediaVersion) roomClient.markMediaLoaded(st.mediaVersion);
   },
@@ -94,6 +99,12 @@ const watchPlayer = createWatchPlayer({
 
 function showStageStatus(text) {
   const el = $('stage-status');
+  el.textContent = text || '';
+  el.hidden = !text;
+}
+
+function showRoomStatus(text) {
+  const el = $('room-status');
   el.textContent = text || '';
   el.hidden = !text;
 }
@@ -243,8 +254,12 @@ function renderRoomState(st) {
   $('fwd-btn').disabled = !canPlay || !st.media;
   $('next-btn').disabled = !canPlay || !st.queue?.length;
   $('scrub-input').disabled = !canPlay || !st.media;
-  if (!st.media) showStageStatus('Pick something from Library to start watching.');
-  else if (st.waitingForReady) showStageStatus('Syncing viewers…');
+  if (!st.media) {
+    showStageStatus('Pick something from Library to start watching.');
+    showRoomStatus('');
+  } else {
+    showRoomStatus(st.waitingForReady ? 'Syncing viewers…' : '');
+  }
 
   const qPane = $('tab-queue');
   const qNodes = [];
@@ -331,25 +346,30 @@ function renderRoomState(st) {
   vPane.replaceChildren(...vNodes);
 }
 
-async function handleMediaChange(media, mediaVersion) {
+async function handleMediaChange(media, _mediaVersion) {
   const seq = ++resolveSeq;
   watchPlayer.stop();
   $('autoplay-pill').hidden = true;
-  if (!media) { showStageStatus('Pick something from Library to start watching.'); return; }
-  showStageStatus('Loading from Plex…');
+  if (!media) {
+    showStageStatus('Pick something from Library to start watching.');
+    showRoomStatus('');
+    return;
+  }
+  showStageStatus('');
+  showRoomStatus('Loading…');
   if (!servers.length && auth.token) await initPlexServers();
   const resolved = await resolveMediaForViewer(servers, media);
   if (seq !== resolveSeq) return;
   if (!resolved) {
+    showRoomStatus('');
+    showStageStatus("You don't have access to this title on Plex");
     roomClient?.markMediaError("You don't have access to this title on Plex");
     return;
   }
-  showStageStatus('');
   await watchPlayer.open(resolved, {
-    startAt: roomClient?.expectedPosition() ?? 0,
-    getTarget: () => roomClient?.expectedPosition() ?? 0,
+    startAt: roomClient?.initialPosition() ?? 0,
+    getTarget: () => roomClient?.expectedPosition() ?? roomClient?.initialPosition() ?? 0,
   });
-  if (seq === resolveSeq) roomClient?.markMediaLoaded(mediaVersion);
 }
 
 function enterRoom(roomId) {
@@ -369,8 +389,11 @@ function enterRoom(roomId) {
     onState: renderRoomState,
     onMediaChange: handleMediaChange,
     onAutoplayBlocked: blocked => { $('autoplay-pill').hidden = !blocked; },
-    onError: msg => showStageStatus(msg),
-    onConnection: s => { if (s === 'disconnected') showStageStatus('Reconnecting…'); },
+    onError: msg => showRoomStatus(msg),
+    onConnection: s => {
+      if (s === 'disconnected') showRoomStatus('Reconnecting…');
+      else if (s === 'connected') showRoomStatus('');
+    },
   });
 }
 
@@ -379,6 +402,8 @@ function leaveRoom() {
   roomClient = null;
   currentRoomId = null;
   watchPlayer.stop();
+  showRoomStatus('');
+  showStageStatus('');
   $('room-view').hidden = true;
   $('lobby-view').hidden = false;
   $('now-playing-bar').hidden = true;

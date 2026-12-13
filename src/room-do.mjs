@@ -329,6 +329,15 @@ export class RoomDurableObject extends DurableObject {
         return;
       }
 
+      if (msg.type === 'stream') {
+        await this.coordinator.dispatch(this.room, {
+          type: 'stream',
+          viewerId,
+          available: Boolean(msg.available),
+        });
+        return;
+      }
+
       if (msg.type === 'ended') {
         if (this.room.media && this.room.mediaVersion === msg.mediaVersion && !this.room.state.paused) {
           const pos = timelinePosition(this.room, this.clock.now());
@@ -403,6 +412,14 @@ export class RoomDurableObject extends DurableObject {
           });
           await this.save();
           return;
+        }
+        if (this.room.readinessTimedOut && (action === 'media.play' || action === 'media.toggle')) {
+          const readyRes = await this.coordinator.dispatch(this.room, {
+            type: 'command',
+            actor,
+            command: { action: 'media.ready.start', args: { readinessId: this.room.readinessId } },
+          });
+          if (!readyRes?.error) return;
         }
         const res = await this.coordinator.dispatch(this.room, {
           type: 'command',
