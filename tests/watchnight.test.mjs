@@ -381,7 +381,7 @@ for (const engine of [chromium, firefox]) {
       }
       return json({ MediaContainer: {} });
     });
-    await t.test('a valid code or shared link admits a guest without Plex', async () => {
+    await t.test('signed-out lobby and invite preview stay lightweight until Plex sign-in', async () => {
       const id = await createRoom();
       const host = await join(t, id);
       const link = base + '/r/' + id;
@@ -393,43 +393,59 @@ for (const engine of [chromium, firefox]) {
         else if (u.pathname.endsWith('.js') || u.pathname.endsWith('.mjs')) scripts.push(u.pathname);
       };
       page.on('request', track);
-      await page.setViewportSize({ width: 390, height: 844 });
+      await page.setViewportSize({ width: 1280, height: 720 });
       await page.goto(base);
-      await page.locator('#join-input').waitFor();
+      await page.locator('#plex-signin-btn').waitFor();
       assert.deepEqual([...new Set(scripts)].sort(), ['/boot.js', '/theme.js']);
+      assert.ok(await page.locator('#join-form').isHidden());
+      assert.ok(await page.locator('#create-room-btn').isHidden());
+      assert.ok(await page.locator('#options-content').isHidden());
+      assert.ok(await page.locator('#queue-content').isHidden());
+      assert.ok(await page.locator('#library-content').isHidden());
+      assert.ok(await page.locator('#options-title').isVisible());
+      assert.ok(await page.locator('#queue-signed-out-header').isVisible());
+      assert.ok(await page.locator('#library-heading').isVisible());
       const themeBefore = await page.evaluate(() => document.documentElement.dataset.theme);
       await page.locator('#theme-toggle').click();
       const themeAfter = await page.evaluate(() => document.documentElement.dataset.theme);
       assert.notEqual(themeAfter, themeBefore);
       await page.locator('#theme-toggle').click();
       assert.deepEqual([...new Set(scripts)].sort(), ['/boot.js', '/theme.js']);
-      await page.locator('#join-input').fill(id.toUpperCase());
-      await page.locator('#join-form button').click();
-      await page.locator('.room-person').nth(1).waitFor();
-      assert.ok(scripts.includes('/app.js'));
-      assert.equal(page.url(), link);
-      assert.ok(await page.locator('#section-tab-media').isHidden());
+
       assert.ok((await host.command('queue.add', { item: item(1) })).ok);
-      await page.getByRole('heading', { name: 'Film 1' }).first().waitFor();
-      assert.ok(await page.locator('#plex-signin-btn').isVisible());
-      await page.locator('#close-room').click();
+      scripts.length = 0;
       await page.goto(link);
-      await page.locator('.room-person').nth(1).waitFor();
+      await page.waitForFunction(() => document.querySelector('#lobby-heading')?.textContent === 'Join the watch party');
+      assert.match(await page.locator('#lobby-pitch').textContent(), /1 watching Film 1/);
+      assert.deepEqual([...new Set(scripts)].sort(), ['/boot.js', '/theme.js']);
+      assert.equal(page.url(), link);
+      assert.equal(host.state.viewers.length, 1);
       assert.deepEqual(external, []);
-      page.off('request', track);
+
       host.send({ type: 'ready', ready: true, mediaVersion: host.state.mediaVersion, readinessVersion: host.state.readinessVersion });
       slow.resolve();
       await page.locator('#plex-signin-btn').click();
       await page.waitForFunction(() => document.querySelector('#account-name').textContent === 'Alex');
       await page.waitForFunction(() => document.querySelector('#time').textContent !== '0:00');
+      assert.ok(scripts.includes('/app.js'));
       assert.equal(page.url(), link);
       assert.equal(host.state.viewers.length, 2);
-      assert.ok(await page.locator('#section-tab-media').isVisible());
+      assert.ok(await page.locator('#options-content').isVisible());
+      assert.ok(await page.locator('#queue-content').isVisible());
+      assert.ok(await page.locator('#library-content').isVisible());
+      assert.ok(await page.locator('#queue-signed-out-header').isHidden());
+
       await page.locator('#signout-btn').evaluate(button => button.click());
+      await page.goto('about:blank');
+      scripts.length = 0;
       await page.goto(base + '/r/notreserved');
       await page.locator('#lobby-error').waitFor();
+      assert.equal(await page.locator('#lobby-error').textContent(), 'This room doesn’t exist or has expired.');
       assert.equal(new URL(page.url()).pathname, '/');
-      assert.ok(await page.locator('#join-input').isVisible());
+      assert.deepEqual([...new Set(scripts)].sort(), ['/boot.js', '/theme.js']);
+      assert.ok(await page.locator('#join-form').isHidden());
+      assert.ok(await page.locator('#plex-signin-btn').isVisible());
+      page.off('request', track);
     });
 
     await page.setViewportSize({ width: 1280, height: 720 });

@@ -27,6 +27,13 @@ export default {
       }
       return new Response('Could not allocate room code', { status: 503 });
     }
+    const previewMatch = /^\/api\/rooms\/([^/]+)$/.exec(url.pathname);
+    if (request.method === 'GET' && previewMatch) {
+      const roomId = previewMatch[1].toLowerCase();
+      if (!ROOM_RE.test(roomId)) return Response.json({ exists: false }, { status: 404 });
+      const stub = env.ROOMS.get(env.ROOMS.idFromName(roomId));
+      return stub.fetch(`https://room/preview?roomId=${roomId}`);
+    }
     const wsMatch = /^\/api\/rooms\/([^/]+)\/ws$/.exec(url.pathname);
     if (wsMatch) {
       const roomId = wsMatch[1].toLowerCase();

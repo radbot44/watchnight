@@ -25,6 +25,7 @@ const MEDIA_KEYS = [
   'type', 'thumb', 'year', 'durationMs', 'addedBy',
 ];
 const SECRET_RE = /(https?:\/\/|x-plex-token|token=)/i;
+const ROOM_RE = /^[a-z0-9]{6,16}$/;
 
 function safeStr(v, max = 240) {
   if (typeof v !== 'string' && typeof v !== 'number') return '';
@@ -431,6 +432,19 @@ export class RoomDurableObject extends DurableObject {
       this.roomId = roomId;
       await this.ctx.storage.setAlarm(Date.now() + EMPTY_TTL_MS);
       return Response.json({ ok: true });
+    }
+    if (request.method === 'GET' && url.pathname === '/preview') {
+      const roomId = (url.searchParams.get('roomId') || '').toLowerCase();
+      await this.ensureLoaded();
+      if (!ROOM_RE.test(roomId) || !this.roomId || this.roomId !== roomId) {
+        return Response.json({ exists: false }, { status: 404 });
+      }
+      const media = this.room?.media || null;
+      const title = media
+        ? (media.grandparentTitle ? `${media.grandparentTitle} · ${media.title}` : media.title)
+        : null;
+      const viewerCount = this.room ? this.room.viewers.size : 0;
+      return Response.json({ exists: true, title, viewerCount });
     }
     const roomId = url.searchParams.get('roomId');
     await this.ensureLoaded();

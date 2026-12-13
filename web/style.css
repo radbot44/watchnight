@@ -18,13 +18,13 @@
 }
 
 @layer components {
-  /* Prevent login button & library empty state flash before ES module executes */
+  /* Prevent login button & signed-out panel header flash before ES module executes */
   html[data-signed-in='true'] #plex-signin-btn,
-  html[data-signed-in='true'] #library-signed-out {
+  html[data-signed-in='true'] #queue-signed-out-header {
     display: none;
   }
   html:not([data-signed-in='true']) #create-room-btn,
-  html:not([data-signed-in='true']) #library-content {
+  html:not([data-signed-in='true']) #join-form {
     display: none;
   }
 
@@ -236,40 +236,29 @@
   #library-panel {
     transition: opacity 0.2s ease;
   }
-  html:not([data-signed-in='true']) body.outside-room :is(#room-column, #library-panel, #section-tabs, #mobile-section-tabs) {
-    opacity: 0.42;
+  html:not([data-signed-in='true']) :is(
+    #library-content,
+    #library-header-right,
+    #library-header-left > :not(#library-heading),
+    #options-content,
+    #room-people-open,
+    .room-header-actions,
+    #queue-content,
+    #section-tabs
+  ) {
+    display: none !important;
+  }
+  html:not([data-signed-in='true']) :is(#options-panel, #queue-panel, #library-panel) {
+    padding: var(--space-14) var(--space-20);
+    min-height: 0;
+  }
+  html:not([data-signed-in='true']) #library-panel > .library-header {
+    padding: 0;
+  }
+  html:not([data-signed-in='true']) :is(#room-column, #library-panel) {
+    opacity: 0.48;
     pointer-events: none;
     user-select: none;
-  }
-  .wn-library-preview {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
-    gap: var(--space-14);
-    padding: var(--space-8) 0 var(--space-4);
-  }
-  .wn-library-preview[hidden] {
-    display: none;
-  }
-  .wn-preview-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-6);
-  }
-  .wn-preview-poster {
-    background: var(--elevated);
-    border-radius: var(--radius-10);
-    aspect-ratio: 2 / 3;
-  }
-  .wn-preview-bar {
-    height: var(--space-10);
-    width: 74%;
-    border-radius: var(--radius-4);
-    background: var(--elevated);
-  }
-  .wn-preview-bar-short {
-    height: var(--space-8);
-    width: 42%;
-    opacity: 0.6;
   }
 
   span.room-viewer-count {
@@ -280,7 +269,6 @@
     color: var(--muted);
   }
 
-  html:not([data-signed-in='true']) body:not(.outside-room) :is(#join-form, .wn-lobby-points, .player-chrome),
   body.outside-room #empty-stage,
   body.outside-room .player-chrome {
     display: none;
@@ -311,7 +299,6 @@
 }
 
 @layer layout {
-  html:not([data-signed-in='true']) body:not(.outside-room) #library-panel,
   #section-tab-media[hidden] {
     display: none;
   }
@@ -336,7 +323,7 @@
       width: var(--watch-control-height);
       padding: 0;
     }
-    .wn-preview-card:nth-child(n + 4) {
+    html:not([data-signed-in='true']) :is(#room-column, #library-panel) {
       display: none;
     }
     body.outside-room:not(.immersive) .stage:not(:fullscreen) {

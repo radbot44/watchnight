@@ -292,7 +292,7 @@ function syncRoomLocation() {
 
 function handlePopstate() {
   const code = parseRoomCode(location.pathname);
-  if (code && code !== currentRoomId) enterRoom(code, { push: false });
+  if (code && code !== currentRoomId && auth.token && auth.user) enterRoom(code, { push: false });
   else if (!code && currentRoomId) leaveRoom({ push: false });
 }
 window.addEventListener('popstate', handlePopstate);
@@ -332,7 +332,7 @@ const shareDialog = uburoomShare.mount({
     if (action === 'room.share') {
       const url = currentRoomId ? `${location.origin}/r/${currentRoomId}` : location.href;
       return {
-        invite: { url, guestsAllowed: true, signInRequired: false },
+        invite: { url, guestsAllowed: true, signInRequired: true },
         preview: { name: 'WatchNight' },
         configured: false,
       };
@@ -708,19 +708,14 @@ function renderMediaInfo() {
 
 function renderTransport() {
   const st = roomClient?.getState();
-  const guest = currentRoomId && !(auth.token && auth.user);
-  const hasMedia = Boolean(!guest && st?.media);
-  const endingActive = Boolean(!guest && currentRoomId && !hasMedia && st?.ending);
-  if (guest) {
-    $('lobby-heading').textContent = st?.media?.title || (st ? 'You’re in the room' : 'Joining room…');
-    $('lobby-pitch').textContent = 'Sign in with Plex to watch with everyone.';
-  }
+  const hasMedia = Boolean(st?.media);
+  const endingActive = Boolean(currentRoomId && !hasMedia && st?.ending);
   const canPlay = Boolean(st?.you?.canPlayback && hasMedia);
   const paused = !hasMedia || st.state?.paused !== false;
   document.body.classList.toggle('idle-player', !hasMedia && !endingActive);
   $('stage').classList.toggle('ending-active', endingActive);
   $('ending-stage').hidden = !endingActive;
-  $('empty-stage').hidden = guest || hasMedia || endingActive || !currentRoomId;
+  $('empty-stage').hidden = hasMedia || endingActive || !currentRoomId;
   $('stage').classList.toggle('paused', paused);
   setBtn($('player-play'), paused ? 'play' : 'pause');
   $('player-play').title = $('player-play').ariaLabel = paused ? 'Play' : 'Pause';
@@ -1339,17 +1334,16 @@ function updateAuthUI() {
   const signedIn = Boolean(auth.token && auth.user);
   if (signedIn) document.documentElement.dataset.signedIn = 'true';
   else delete document.documentElement.dataset.signedIn;
-  $('section-tab-media').hidden = Boolean(currentRoomId && !signedIn);
   $('account-pill').hidden = !signedIn;
   $('account-name').textContent = auth.user?.name || '';
   $('plex-signin-btn').hidden = signedIn;
   $('create-room-btn').hidden = !signedIn;
-  $('library-signed-out').hidden = signedIn;
+  $('join-form').hidden = !signedIn;
   $('library-content').hidden = !signedIn;
   $('lobby-heading').textContent = 'Watch Plex together';
   $('lobby-pitch').textContent = signedIn
     ? 'Play anything below to open a room, or start an empty one first.'
-    : 'Join with a room code or link, or sign in to start a room.';
+    : 'Pick a movie or show, drop a link in chat, and watch in sync.';
   if (!currentRoomId) renderOutsideRoomPanels();
 }
 
@@ -1416,14 +1410,8 @@ function enterRoom(roomId, { push = true } = {}) {
   $('lobby-error').hidden = true;
   if (push && location.pathname !== `/r/${roomId}`) history.pushState(null, '', `/r/${roomId}`);
   document.body.classList.remove('outside-room');
-  const guest = !(auth.token && auth.user);
-  $('stage-lobby').hidden = !guest;
-  $('empty-stage').hidden = guest;
-  if (guest) {
-    $('section-tab-media').hidden = true;
-    applySectionTab('room');
-    renderTransport();
-  }
+  $('stage-lobby').hidden = true;
+  $('empty-stage').hidden = false;
   $('room-copy').disabled = false;
   $('room-share').disabled = false;
   $('room-bar').hidden = false;
@@ -1558,7 +1546,8 @@ export async function startSignIn() {
     auth = await signInWithPlex();
     updateAuthUI();
     void initPlexServers();
-    if (currentRoomId) enterRoom(currentRoomId, { push: false });
+    const inviteCode = parseRoomCode(location.pathname);
+    if (inviteCode) enterRoom(inviteCode, { push: false });
   } catch (err) {
     $('lobby-error').textContent = err.message;
     $('lobby-error').hidden = false;
@@ -1684,11 +1673,13 @@ document.addEventListener('keydown', e => {
 uburoomControls.tabs?.($('section-tabs'), { onSelect: btn => applySectionTab(btn.dataset.section) });
 
 updateAuthUI();
-if (auth.token && auth.user) void initPlexServers();
-if (initialRoomId) enterRoom(initialRoomId, { push: false });
-else if (location.pathname.startsWith('/r/')) {
-  $('lobby-error').textContent = 'Enter a valid room code or link.';
-  $('lobby-error').hidden = false;
+if (auth.token && auth.user) {
+  void initPlexServers();
+  if (initialRoomId) enterRoom(initialRoomId, { push: false });
+  else if (location.pathname.startsWith('/r/')) {
+    $('lobby-error').textContent = 'Enter a valid room code or link.';
+    $('lobby-error').hidden = false;
+  }
 }
 
 export { enterRoom };

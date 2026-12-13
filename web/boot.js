@@ -1,4 +1,6 @@
 const $ = id => document.getElementById(id);
+const DEFAULT_HEADING = 'Watch Plex together';
+const DEFAULT_PITCH = 'Pick a movie or show, drop a link in chat, and watch in sync.';
 
 function parseRoomCode(input) {
   const s = String(input || '').trim();
@@ -16,11 +18,73 @@ function loadApp() {
 const hasStoredAuth = Boolean(
   localStorage.getItem('watchnight.plex.token') && localStorage.getItem('watchnight.plex.user'),
 );
-const onRoomRoute = location.pathname.startsWith('/r/');
 
-if (hasStoredAuth || onRoomRoute) {
+if (hasStoredAuth) {
   void loadApp();
 } else {
+  let previewSeq = 0;
+
+  function resetLobby(errorMessage = '') {
+    const heading = $('lobby-heading');
+    const pitch = $('lobby-pitch');
+    const errEl = $('lobby-error');
+    if (heading) heading.textContent = DEFAULT_HEADING;
+    if (pitch) pitch.textContent = DEFAULT_PITCH;
+    if (errEl) {
+      errEl.textContent = errorMessage;
+      errEl.hidden = !errorMessage;
+    }
+  }
+
+  async function syncInvitePreview() {
+    if (appPromise) return;
+    const seq = ++previewSeq;
+    const code = parseRoomCode(location.pathname);
+    if (!code) {
+      if (location.pathname.startsWith('/r/')) {
+        history.replaceState(null, '', '/');
+        resetLobby('This room doesn’t exist or has expired.');
+      } else {
+        resetLobby();
+      }
+      return;
+    }
+    try {
+      const res = await fetch('/api/rooms/' + encodeURIComponent(code));
+      if (appPromise || seq !== previewSeq) return;
+      if (!res.ok) {
+        history.replaceState(null, '', '/');
+        resetLobby('This room doesn’t exist or has expired.');
+        return;
+      }
+      const { title, viewerCount } = await res.json();
+      if (appPromise || seq !== previewSeq) return;
+      const heading = $('lobby-heading');
+      const pitch = $('lobby-pitch');
+      const errEl = $('lobby-error');
+      if (errEl) errEl.hidden = true;
+      if (heading) heading.textContent = 'Join the watch party';
+      if (pitch) {
+        if (title && viewerCount > 0) {
+          pitch.textContent = `${viewerCount} watching ${title} — sign in with Plex to jump in.`;
+        } else if (title) {
+          pitch.textContent = `${title} is queued up — sign in with Plex to jump in.`;
+        } else if (viewerCount > 0) {
+          pitch.textContent = `${viewerCount === 1 ? '1 viewer is' : `${viewerCount} viewers are`} in the room — sign in with Plex to jump in.`;
+        } else {
+          pitch.textContent = 'Sign in with Plex to hop into this room and watch in sync.';
+        }
+      }
+    } catch {
+      // Leave default lobby copy if preview fetch fails.
+    }
+  }
+
+  void syncInvitePreview();
+  window.addEventListener('popstate', () => {
+    if (!appPromise) void syncInvitePreview();
+  });
+
   const signinBtn = $('plex-signin-btn');
   if (signinBtn) {
     signinBtn.onclick = async () => {
@@ -39,32 +103,4 @@ if (hasStoredAuth || onRoomRoute) {
       }
     };
   }
-  const joinForm = $('join-form');
-  if (joinForm) {
-    joinForm.onsubmit = async e => {
-      e.preventDefault();
-      const errEl = $('lobby-error');
-      const code = parseRoomCode($('join-input')?.value);
-      if (!code) {
-        if (errEl) {
-          errEl.textContent = 'Enter a valid room code or link.';
-          errEl.hidden = false;
-        }
-        return;
-      }
-      if (errEl) errEl.hidden = true;
-      try {
-        const mod = await loadApp();
-        mod.enterRoom(code);
-      } catch (err) {
-        if (errEl) {
-          errEl.textContent = err?.message || 'Could not load WatchNight.';
-          errEl.hidden = false;
-        }
-      }
-    };
-  }
-  window.addEventListener('popstate', () => {
-    if (location.pathname.startsWith('/r/')) void loadApp();
-  }, { once: true });
 }
