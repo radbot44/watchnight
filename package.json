@@ -1,0 +1,14 @@
+{
+  "name": "watchnight",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "stage": "node scripts/stage-assets.mjs",
+    "dev": "node scripts/stage-assets.mjs && wrangler dev",
+    "deploy": "node scripts/stage-assets.mjs && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

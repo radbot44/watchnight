@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Watch Night by Uburoom — Spike 1</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Watch Night <span class="brand-sub">by Uburoom</span></h1>
+      <span class="badge badge-neutral">Spike 1 · Direct Plex + UbuPlayer</span>
+    </div>
+    <div class="topbar-actions">
+      <span id="auth-status-pill" class="badge badge-neutral">Signed out</span>
+      <button id="sign-out-btn" class="btn btn-secondary" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left Column: Auth, Server, Library, Media Picker -->
+    <section class="panel-stack">
+      <!-- 1. Plex Auth -->
+      <section class="card" id="auth-card">
+        <div class="card-header">
+          <h2>1. Plex Sign-In</h2>
+        </div>
+        <p class="muted">
+          Sign in with your Plex account in the browser. Tokens stay in this browser's local storage and are never sent to Watch Night.
+        </p>
+        <div class="row-actions">
+          <button id="sign-in-btn" class="btn btn-primary" type="button">Sign in with Plex</button>
+          <button id="cancel-pin-btn" class="btn btn-secondary" type="button" hidden>Cancel</button>
+        </div>
+        <div id="pin-status" class="status-box" hidden>
+          <p id="pin-status-text"></p>
+          <a id="pin-auth-link" class="link-btn" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Plex sign-in window</a>
+        </div>
+      </section>
+
+      <!-- 2. Server Selection -->
+      <section class="card" id="server-card" hidden>
+        <div class="card-header">
+          <h2>2. Plex Server</h2>
+          <button id="refresh-servers-btn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+        </div>
+        <div class="field-row">
+          <label for="server-select">Available servers</label>
+          <div class="inline-control">
+            <select id="server-select"></select>
+            <button id="connect-server-btn" class="btn btn-primary" type="button">Connect</button>
+          </div>
+        </div>
+        <div id="connection-status" class="status-box" hidden></div>
+        <div id="relay-warning" class="alert alert-warn" hidden>
+          <strong>Relay connection active:</strong> Direct LAN and WAN connections were unreachable. Playback is routed through Plex Relay (bandwidth-limited) and may not represent direct playback performance.
+        </div>
+      </section>
+
+      <!-- 3. Library & Title Picker -->
+      <section class="card" id="library-card" hidden>
+        <div class="card-header">
+          <h2>3. Library &amp; Title</h2>
+        </div>
+        <div class="field-row">
+          <label for="section-select">Library section</label>
+          <select id="section-select"></select>
+        </div>
+        <form id="search-form" class="inline-control">
+          <input id="search-input" type="search" placeholder="Search titles in section..." autocomplete="off">
+          <button id="search-btn" class="btn btn-secondary" type="submit">Search</button>
+        </form>
+        <div id="episodes-bar" class="breadcrumb-bar" hidden>
+          <button id="back-to-shows-btn" class="btn btn-ghost btn-sm" type="button">&larr; Back to shows</button>
+          <span id="selected-show-name" class="muted"></span>
+        </div>
+        <div id="library-status" class="muted small-note"></div>
+        <ul id="items-list" class="item-list" aria-label="Library items"></ul>
+      </section>
+
+      <!-- 4. Media / Part Picker -->
+      <section class="card" id="parts-card" hidden>
+        <div class="card-header">
+          <h2>4. Media File</h2>
+        </div>
+        <p id="selected-item-title" class="item-heading"></p>
+        <div id="parts-list" class="parts-list"></div>
+      </section>
+    </section>
+
+    <!-- Right Column: Player Stage & Redacted Diagnostics -->
+    <section class="panel-stack">
+      <section class="card player-card">
+        <div class="card-header">
+          <h2>UbuPlayer Stage</h2>
+          <span id="player-state-badge" class="badge badge-neutral">Idle</span>
+        </div>
+
+        <div id="stage-container" class="stage">
+          <div id="stage-placeholder" class="stage-placeholder">
+            Select a media file to start direct playback via UbuPlayer.
+          </div>
+        </div>
+
+        <div id="player-error-box" class="alert alert-error" hidden></div>
+
+        <div class="controls-bar">
+          <div class="timeline-wrap">
+            <div class="buffer-track" id="buffer-track" aria-hidden="true"></div>
+            <input id="seek-slider" class="seek-slider" type="range" min="0" max="100" step="0.1" value="0" disabled aria-label="Seek timeline">
+          </div>
+
+          <div class="controls-row">
+            <div class="controls-left">
+              <button id="play-pause-btn" class="btn btn-primary" type="button" disabled>Play</button>
+              <button id="mute-btn" class="btn btn-secondary" type="button" disabled>Mute</button>
+              <input id="volume-slider" class="volume-slider" type="range" min="0" max="1" step="0.02" value="1" disabled aria-label="Volume">
+              <span id="time-display" class="mono time-display">00:00 / 00:00</span>
+            </div>
+            <div class="controls-right">
+              <button id="seek-test-btn" class="btn btn-accent" type="button" disabled>Run Unbuffered Seek Test</button>
+            </div>
+          </div>
+
+          <div class="buffered-readout">
+            <span class="muted">Buffered ranges:</span>
+            <span id="buffered-ranges-text" class="mono">none</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Redacted Diagnostics & Spike 1 Report -->
+      <section class="card diagnostics-card">
+        <div class="card-header">
+          <h2>Spike 1 Diagnostics (Redacted)</h2>
+          <button id="copy-report-btn" class="btn btn-secondary btn-sm" type="button">Copy Spike 1 Report</button>
+        </div>
+        <p class="muted small-note">
+          Tokens, client IDs, machine IDs, IP addresses, <code>*.plex.direct</code> hostnames, and raw URLs are never shown or copied.
+        </p>
+
+        <dl class="diag-grid" id="diag-grid">
+          <div class="diag-item">
+            <dt>Server access mode</dt>
+            <dd id="diag-access">—</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Connection route</dt>
+            <dd id="diag-route">—</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Relay used</dt>
+            <dd id="diag-relay">—</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Media summary</dt>
+            <dd id="diag-media">—</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Initial playback</dt>
+            <dd id="diag-playback">—</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Unbuffered seek test</dt>
+            <dd id="diag-seek">—</dd>
+          </div>
+          <div class="diag-item diag-wide">
+            <dt>Browser</dt>
+            <dd id="diag-ua">—</dd>
+          </div>
+        </dl>
+      </section>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

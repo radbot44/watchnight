@@ -1,0 +1,3 @@
+[submodule "upstream/uburoom"]
+	path = upstream/uburoom
+	url = https://github.com/radbot44/uburoom.git
