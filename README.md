@@ -20,7 +20,7 @@ npm run dev
 Useful scripts:
 - `npm run stage` — stage `dist/public` and run asset/notice verification.
 - `npm run dev` — stage assets and start `wrangler dev`.
-- `npm test` — stage assets and run the local Worker and browser test suite.
+- `npm test` — stage assets and run the local Worker and Durable Object tests.
 - `npm run deploy` — stage assets and deploy with Wrangler (requires Cloudflare auth).
 
 ## Rooms, privacy, and expiry
@@ -48,17 +48,16 @@ WatchNight pins `upstream/uburoom` as a Git submodule and reuses its portable mo
 
 1. Advance the `upstream/uburoom` submodule to the target commit (ensure that commit is pushed to the `uburoom` remote before pushing any WatchNight commit that pins it, or fresh recursive clones will not be able to fetch it).
 2. Run `npm run stage` to copy staged assets, sync the `hls.js` version in `dist/public/vendor/THIRD_PARTY_NOTICES.txt` with `node_modules/hls.js/package.json`, and verify every staged ES import, worker/worklet path, and vendor asset.
-3. Run `npm test` to verify Worker/Durable Object behavior and Chromium/Firefox playback.
+3. Run `npm test` to verify staged assets and Worker/Durable Object behavior.
 
 ## Regression tests
 
-Requires Node.js 22.22+ and FFmpeg on `PATH` (with `libx264` and `aac`).
+Requires Node.js 22.22+.
 
 ```sh
 git submodule update --init --recursive
 npm ci
-npx playwright-core install chromium firefox
 npm test
 ```
 
-`npm test` stages and verifies `dist/public`, runs local Worker and Durable Object tests (concurrent advances, reconnects, failed saves, restart persistence, bulk queue limits, and shared history/ending rules), and exercises the full room and Plex lifecycle in both Chromium and Firefox using intercepted Plex fixtures and a generated FFmpeg clip. No live Plex account, media library, or Cloudflare credentials are required.
+`npm test` stages and verifies `dist/public` and runs local Worker and Durable Object tests (concurrent advances, reconnects, failed saves, restart persistence, bulk queue limits, and shared history/ending rules). No live Plex account, media library, or Cloudflare credentials are required.

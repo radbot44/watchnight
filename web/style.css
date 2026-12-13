@@ -248,13 +248,6 @@
   ) {
     display: none !important;
   }
-  html:not([data-signed-in='true']) :is(#options-panel, #queue-panel, #library-panel) {
-    padding: var(--space-14) var(--space-20);
-    min-height: 0;
-  }
-  html:not([data-signed-in='true']) #library-panel > .library-header {
-    padding: 0;
-  }
   html:not([data-signed-in='true']) :is(#room-column, #library-panel) {
     opacity: 0.48;
     pointer-events: none;
@@ -299,6 +292,18 @@
 }
 
 @layer layout {
+  html:not([data-signed-in='true']) :is(#options-panel, #queue-panel, #library-panel) {
+    padding: var(--space-14) var(--space-20);
+    min-height: 0;
+  }
+  html:not([data-signed-in='true']) :is(
+    #options-panel > .watch-panel-header,
+    #queue-signed-out-header,
+    #library-panel > .library-header
+  ) {
+    min-height: 0;
+    padding: 0;
+  }
   #section-tab-media[hidden] {
     display: none;
   }
