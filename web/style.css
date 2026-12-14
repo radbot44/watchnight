@@ -111,13 +111,15 @@
     white-space: nowrap;
   }
 
-  .wn-stage-lobby {
+  html[data-signed-in='true'] .wn-stage-lobby {
     --text: var(--chrome-text);
     --muted: var(--chrome-muted);
     --card: var(--chrome-card);
     --elevated: var(--chrome-elevated);
     --border: var(--chrome-border);
     --hover: color-mix(in srgb, var(--chrome-elevated), var(--chrome-text) 8%);
+  }
+  .wn-stage-lobby {
     color: var(--text);
     width: 100%;
     box-sizing: border-box;
@@ -327,10 +329,14 @@
   }
   html:not([data-signed-in='true']) body.outside-room #stage {
     min-height: 0;
-    border-radius: var(--radius-16);
+    background: transparent;
+    border-radius: 0;
   }
   html:not([data-signed-in='true']) body.outside-room #stage-lobby {
     padding-block: clamp(var(--space-24), 4vw, var(--space-40));
+    background: var(--card);
+    border: var(--space-1) solid var(--border);
+    border-radius: var(--radius-16);
   }
   html:not([data-signed-in='true']) body.outside-room :is(.wn-lobby-heading, .wn-lobby-pitch, .wn-error-line) {
     text-align: center;
