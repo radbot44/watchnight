@@ -4,23 +4,31 @@ import { createUbuPlayerAdapter, createVideoElementAdapter } from '/shared/sync/
 
 const SECRET_KEY = 'watchnight.viewerSecret';
 const VIEWER_ID_KEY = 'watchnight.viewerId';
+const MAX_PENDING_PINGS = 16;
 
-function getIdentity() {
-  let viewerSecret = localStorage.getItem(SECRET_KEY);
+function getIdentity(overrides) {
+  if (overrides?.viewerSecret && overrides?.viewerId) {
+    return { viewerSecret: overrides.viewerSecret, viewerId: overrides.viewerId };
+  }
+  let viewerSecret = globalThis.localStorage?.getItem?.(SECRET_KEY) || '';
   if (!viewerSecret) {
     viewerSecret = crypto.randomUUID() + crypto.randomUUID().replace(/-/g, '');
-    localStorage.setItem(SECRET_KEY, viewerSecret);
+    globalThis.localStorage?.setItem?.(SECRET_KEY, viewerSecret);
   }
-  let viewerId = sessionStorage.getItem(VIEWER_ID_KEY);
+  let viewerId = globalThis.sessionStorage?.getItem?.(VIEWER_ID_KEY) || '';
   if (!viewerId) {
     viewerId = crypto.randomUUID();
-    sessionStorage.setItem(VIEWER_ID_KEY, viewerId);
+    globalThis.sessionStorage?.setItem?.(VIEWER_ID_KEY, viewerId);
   }
   return { viewerSecret, viewerId };
 }
 
-export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorrectionMode, onState, onMediaChange, onAutoplayBlocked, onError, onExit, onConnection }) {
-  const { viewerSecret, viewerId } = getIdentity();
+export function createRoomClient({
+  roomId, displayName, watchPlayer, getSyncCorrectionMode,
+  onState, onMediaChange, onAutoplayBlocked, onError, onExit, onConnection,
+  origin, identity, WebSocketImpl = globalThis.WebSocket,
+}) {
+  const { viewerSecret, viewerId } = getIdentity(identity);
   const clock = Timing.clock();
   const presentation = Timing.presentation();
   const { surface } = watchPlayer;
@@ -36,7 +44,10 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
   let playbackError = '';
   let closed = false;
   let reconnectTimer = null;
+  let reconnectAttempts = 0;
   let clockTimer = null;
+  let lastPingId = 0;
+  let frameHandle;
   const pendingPings = new Map();
   const pendingCommands = new Map();
 
@@ -82,6 +93,56 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     measureStart: () => playerAdapter._active().measureStart?.() ?? Promise.resolve(undefined),
   };
 
+  function visibilityState() {
+    return globalThis.document?.visibilityState || 'visible';
+  }
+
+  function contextKey(value = state) {
+    return value && [
+      roomId,
+      value.mediaVersion,
+      value.streamVersion,
+      value.epoch,
+      value.revision,
+      value.startAt,
+      value.pauseAt,
+    ].join(':');
+  }
+
+  function stopFrameSampling(reason) {
+    if (frameHandle !== undefined) {
+      surface.cancelFrame?.(frameHandle);
+      frameHandle = undefined;
+    }
+    if (reason === 'reset') presentation.reset();
+    else if (reason) presentation.interrupt(reason);
+  }
+
+  function scheduleFrameSample() {
+    if (
+      closed ||
+      frameHandle !== undefined ||
+      !state?.media ||
+      state.state?.paused ||
+      playerAdapter.paused() ||
+      visibilityState() !== 'visible' ||
+      !surface.supportsFrameCallback?.()
+    ) return;
+    frameHandle = surface.requestFrame((at, metadata) => {
+      frameHandle = undefined;
+      if (closed || !state?.media) return;
+      const displayAt = Number.isFinite(metadata?.expectedDisplayTime) ? metadata.expectedDisplayTime : at;
+      const t = clock.read(displayAt);
+      const target = t.valid ? Timing.target(state, t.serverTime) : undefined;
+      presentation.frame(at, metadata, {
+        target,
+        context: contextKey(),
+        clockRevision: t.clockRevision,
+      });
+      scheduleFrameSample();
+    });
+  }
+
   function expectedPosition() {
     if (!state?.media) return undefined;
     const t = clock.read();
@@ -89,14 +150,25 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
   }
 
   function send(msg) {
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+    if (ws?.readyState === WebSocketImpl.OPEN) ws.send(JSON.stringify(msg));
+  }
+
+  function isAlignedForReady() {
+    if (playerAdapter.readyState() < 2 || playerAdapter.seeking()) return false;
+    const liveTarget = expectedPosition();
+    const target = Number.isFinite(liveTarget) ? liveTarget : Number(state?.state?.position);
+    if (!Number.isFinite(target)) return true;
+    const { ceiling } = Timing.nearEndBounds(Number(state?.state?.duration) || 0, playerAdapter.duration());
+    const readyTarget = Math.max(0, Math.min(target, ceiling));
+    const band = readyTarget === 0 ? 0.35 : 0.65;
+    return Math.abs(playerAdapter.currentTime() - readyTarget) <= band;
   }
 
   function reportReadiness() {
     if (!state?.media || mediaLoadedVersion !== state.mediaVersion || !state.readinessVersion) return Promise.resolve();
     const key = `${state.mediaVersion}:${state.readinessVersion}`;
     if (lastReadinessReported === key) return Promise.resolve();
-    if (playerAdapter.readyState() < 2 || playerAdapter.seeking()) return Promise.resolve();
+    if (!isAlignedForReady()) return Promise.resolve();
     lastReadinessReported = key;
     readyVersion = state.mediaVersion;
     send({ type: 'ready', mediaVersion: state.mediaVersion, readinessVersion: state.readinessVersion, ready: true });
@@ -120,12 +192,13 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     }),
     mediaReady: () => Boolean(state?.media && mediaLoadedVersion === state.mediaVersion && !playbackError),
     expected: expectedPosition,
-    decodedFrames: () => surface.playbackQuality()?.totalVideoFrames || 0,
-    unlockLocal: async () => { watchPlayer.unlockAudio(); },
+    decodedFrames: () => surface.playbackQuality?.()?.totalVideoFrames || 0,
+    streamKind: () => watchPlayer.getMode?.() || (surface.isUbuPlayer?.() ? 'ubuplayer' : 'default'),
+    unlockLocal: async () => { watchPlayer.unlockAudio?.(); },
     reportReadiness,
     // The app already updates the timeline on its own timer and controls on state changes.
     render: () => {},
-    checkFrames: () => {},
+    checkFrames: scheduleFrameSample,
     sample: () => {},
     error: msg => {
       if (closed) return;
@@ -136,10 +209,11 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       if (closed) return;
       autoplayBlocked = Boolean(blocked);
       if (version) readyVersion = version;
+      if (!autoplayBlocked) scheduleFrameSample();
       onAutoplayBlocked?.(autoplayBlocked);
     },
-    visibility: () => document.visibilityState,
-    online: () => navigator.onLine,
+    visibility: visibilityState,
+    online: () => globalThis.navigator?.onLine !== false,
     repeat: (fn, ms) => setInterval(fn, ms),
     cancelRepeat: id => clearInterval(id),
   });
@@ -147,16 +221,18 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
   const events = ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'canplay'];
   const cleanups = events.map(ev => {
     const listener = () => {
-      if (ev === 'waiting') playerWaiting = true;
-      if (ev === 'playing' || ev === 'canplay') playerWaiting = false;
+      if (ev === 'waiting') { playerWaiting = true; stopFrameSampling('waiting'); }
+      if (ev === 'pause') stopFrameSampling('pause');
+      if (ev === 'seeking') stopFrameSampling('seek');
+      if (ev === 'playing' || ev === 'canplay' || ev === 'seeked') playerWaiting = false;
+      if (ev === 'playing') scheduleFrameSample();
       sync.event(ev);
       if (ev === 'canplay' || ev === 'seeked') {
-        void reportReadiness();
-        void sync.synchronize();
+        void sync.synchronize().then(() => reportReadiness());
       }
     };
-    surface.addEventListener(ev, listener);
-    return () => surface.removeEventListener(ev, listener);
+    surface.addEventListener?.(ev, listener);
+    return () => surface.removeEventListener?.(ev, listener);
   });
 
   function close(reason = 'Left room.') {
@@ -164,8 +240,9 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     closed = true;
     clearTimeout(reconnectTimer);
     clearInterval(clockTimer);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
-    window.removeEventListener('online', onOnline);
+    stopFrameSampling('reset');
+    globalThis.document?.removeEventListener?.('visibilitychange', onVisibilityChange);
+    globalThis.window?.removeEventListener?.('online', onOnline);
     for (const remove of cleanups) remove();
     rejectPendingCommands(reason);
     sync.close();
@@ -181,25 +258,45 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
     return { type: 'command', action, args, epoch: state.epoch, mediaVersion: state.mediaVersion, expiresAt: Math.round(now + 2500) };
   }
 
+  function latestRttMs() {
+    const rtt = clock.read().networkRttMs;
+    return Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt) : undefined;
+  }
+
   function pingClock() {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocketImpl.OPEN) return;
     const req = clock.begin();
-    const id = Math.round(req.sent * 1000);
+    const id = Math.max(lastPingId + 1, Math.round(req.sent * 1000));
+    lastPingId = id;
+    while (pendingPings.size >= MAX_PENDING_PINGS) {
+      pendingPings.delete(pendingPings.keys().next().value);
+    }
     pendingPings.set(id, req);
-    send({ type: 'clock', clientSentAt: id });
+    const rttMs = latestRttMs();
+    send({ type: 'clock', clientSentAt: id, ...(rttMs !== undefined ? { rttMs } : {}) });
+  }
+
+  function wsEndpoint() {
+    if (origin) {
+      const u = new URL(origin);
+      const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${u.host}/api/rooms/${encodeURIComponent(roomId)}/ws`;
+    }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${location.host}/api/rooms/${encodeURIComponent(roomId)}/ws`;
   }
 
   function connect() {
     if (closed) return;
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    if (ws && (ws.readyState === WebSocketImpl.OPEN || ws.readyState === WebSocketImpl.CONNECTING)) return;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socket = new WebSocket(`${proto}//${location.host}/api/rooms/${encodeURIComponent(roomId)}/ws`);
+    const socket = new WebSocketImpl(wsEndpoint());
     ws = socket;
     onConnection?.('connecting');
     socket.addEventListener('open', () => {
       if (ws !== socket) return;
+      reconnectAttempts = 0;
       onConnection?.('connected');
       send({ type: 'join', viewerSecret, viewerId, displayName });
       pingClock();
@@ -212,7 +309,8 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'ping') {
-        send({ type: 'pong', t: msg.t });
+        const rttMs = latestRttMs();
+        send({ type: 'pong', t: msg.t, ...(rttMs !== undefined ? { rttMs } : {}) });
         return;
       }
       if (msg.type === 'clock') {
@@ -250,6 +348,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
         receivedAt = performance.now();
         if (prevReadiness && prevReadiness !== msg.readinessVersion) {
           lastReadinessReported = '';
+          readyVersion = null;
           sync.sharedSeek();
         }
         onState?.(state);
@@ -259,10 +358,13 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
           lastReadinessReported = '';
           playbackError = '';
           playerWaiting = autoplayBlocked = false;
+          stopFrameSampling('reset');
           sync.reset();
           onMediaChange?.(msg.media, msg.mediaVersion);
         } else {
-          void sync.synchronize();
+          void sync.synchronize().then(() => {
+            if (state?.waitingForReady || state?.readiness) return reportReadiness();
+          });
         }
       }
     });
@@ -275,13 +377,16 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       lastReadinessReported = '';
       if (!closed) {
         onConnection?.('disconnected');
-        reconnectTimer = setTimeout(connect, 2000);
+        const baseDelay = Math.min(15_000, 1000 * (2 ** Math.min(4, reconnectAttempts++)));
+        const jitter = Math.round(Math.random() * 400);
+        reconnectTimer = setTimeout(connect, baseDelay + jitter);
       }
     });
   }
 
   function reconnect() {
     if (closed) return;
+    reconnectAttempts = 0;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     clearInterval(clockTimer);
@@ -297,21 +402,30 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
   }
 
   function onVisibilityChange() {
-    if (closed || document.visibilityState !== 'visible') return;
-    if (ws && ws.readyState === WebSocket.OPEN) {
+    if (closed) return;
+    if (visibilityState() !== 'visible') {
+      stopFrameSampling('hidden');
+      return;
+    }
+    scheduleFrameSample();
+    if (ws && ws.readyState === WebSocketImpl.OPEN) {
       pingClock();
-    } else if (!ws || ws.readyState === WebSocket.CLOSED) {
+    } else if (!ws || ws.readyState === WebSocketImpl.CLOSED) {
+      reconnectAttempts = 0;
       connect();
     }
   }
 
   function onOnline() {
     if (closed) return;
-    if (!ws || ws.readyState === WebSocket.CLOSED) connect();
+    if (!ws || ws.readyState === WebSocketImpl.CLOSED) {
+      reconnectAttempts = 0;
+      connect();
+    }
   }
 
-  document.addEventListener('visibilitychange', onVisibilityChange);
-  window.addEventListener('online', onOnline);
+  globalThis.document?.addEventListener?.('visibilitychange', onVisibilityChange);
+  globalThis.window?.addEventListener?.('online', onOnline);
   connect();
 
   return {
@@ -335,8 +449,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       mediaLoadedVersion = version;
       playbackError = '';
       send({ type: 'stream', mediaVersion: state.mediaVersion, available: true });
-      void reportReadiness();
-      void sync.synchronize();
+      void sync.synchronize().then(() => reportReadiness());
     },
     markStreamUnavailable(msg = '') {
       if (!state?.media) return;
@@ -354,7 +467,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       }
     },
     async resumeFromGesture() {
-      watchPlayer.unlockAudio();
+      watchPlayer.unlockAudio?.();
       autoplayBlocked = false;
       onAutoplayBlocked?.(false);
       await sync.synchronize();
@@ -364,7 +477,7 @@ export function createRoomClient({ roomId, displayName, watchPlayer, getSyncCorr
       send(command(action, args));
     },
     requestCommand(action, args = {}, { timeoutMs = 15000 } = {}) {
-      if (!state || !ws || ws.readyState !== WebSocket.OPEN) {
+      if (!state || !ws || ws.readyState !== WebSocketImpl.OPEN) {
         return Promise.reject(new Error('Not connected to room.'));
       }
       const reqId = crypto.randomUUID().slice(0, 12);

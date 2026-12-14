@@ -2,26 +2,44 @@ const PLEX_TV = 'https://plex.tv/api/v2';
 const KEY_CLIENT = 'watchnight.plex.clientId';
 const KEY_TOKEN = 'watchnight.plex.token';
 const KEY_USER = 'watchnight.plex.user';
+const memStore = new Map();
+
+function readStore(key) {
+  try {
+    if (globalThis.localStorage) return globalThis.localStorage.getItem(key);
+  } catch {}
+  return memStore.get(key) ?? null;
+}
+
+function writeStore(key, val) {
+  memStore.set(key, String(val));
+  try { globalThis.localStorage?.setItem(key, String(val)); } catch {}
+}
+
+function removeStore(key) {
+  memStore.delete(key);
+  try { globalThis.localStorage?.removeItem(key); } catch {}
+}
 
 export function getClientId() {
-  let id = localStorage.getItem(KEY_CLIENT);
+  let id = readStore(KEY_CLIENT);
   if (!id) {
     id = crypto.randomUUID();
-    localStorage.setItem(KEY_CLIENT, id);
+    writeStore(KEY_CLIENT, id);
   }
   return id;
 }
 
 export function getStoredAuth() {
-  const token = localStorage.getItem(KEY_TOKEN) || '';
+  const token = readStore(KEY_TOKEN) || '';
   let user = null;
-  try { user = JSON.parse(localStorage.getItem(KEY_USER) || 'null'); } catch {}
+  try { user = JSON.parse(readStore(KEY_USER) || 'null'); } catch {}
   return { token, user };
 }
 
 export function signOutPlex() {
-  localStorage.removeItem(KEY_TOKEN);
-  localStorage.removeItem(KEY_USER);
+  removeStore(KEY_TOKEN);
+  removeStore(KEY_USER);
 }
 
 function plexTvHeaders(token = '') {
@@ -34,33 +52,57 @@ function plexTvHeaders(token = '') {
   };
 }
 
-export async function signInWithPlex() {
-  const clientId = getClientId();
-  const pinRes = await fetch(`${PLEX_TV}/pins?strong=true`, { method: 'POST', headers: plexTvHeaders() });
-  if (!pinRes.ok) throw new Error('Could not start Plex sign-in.');
-  const pin = await pinRes.json();
-  const authUrl = `https://app.plex.tv/auth#?clientID=${encodeURIComponent(clientId)}&code=${encodeURIComponent(pin.code)}&context%5Bdevice%5D%5Bproduct%5D=Watch%20Night`;
-  const popup = window.open(authUrl, 'watchnight-plex-auth', 'width=520,height=680');
-  const deadline = Date.now() + 180_000;
-  let authToken = '';
-  while (Date.now() < deadline) {
-    await new Promise(r => setTimeout(r, 1500));
-    const check = await fetch(`${PLEX_TV}/pins/${pin.id}?code=${encodeURIComponent(pin.code)}`, { headers: plexTvHeaders() });
-    if (check.ok) {
-      const data = await check.json();
-      if (data.authToken) { authToken = data.authToken; break; }
-    }
-    if (popup && popup.closed) break;
+export async function signInWithPlex(options = {}) {
+  const popup = options.popup !== undefined
+    ? options.popup
+    : (globalThis.window?.open?.('about:blank', 'watchnight-plex-auth', 'width=520,height=680') ?? null);
+  if (!popup) {
+    throw new Error('Allow pop-ups for WatchNight to sign in with Plex.');
   }
-  if (!authToken) throw new Error('Plex sign-in was cancelled.');
-  try { popup?.close(); } catch {}
-  const userRes = await fetch(`${PLEX_TV}/user`, { headers: plexTvHeaders(authToken) });
-  if (!userRes.ok) throw new Error('Could not load Plex account.');
-  const raw = await userRes.json();
-  const user = { id: String(raw.id || ''), name: raw.friendlyName || raw.username || raw.title || 'Viewer', thumb: raw.thumb || '' };
-  localStorage.setItem(KEY_TOKEN, authToken);
-  localStorage.setItem(KEY_USER, JSON.stringify(user));
-  return { token: authToken, user };
+  const pollMs = Math.max(10, Number(options.pollMs) || 1500);
+  const timeoutMs = Math.max(pollMs, Number(options.timeoutMs) || 180_000);
+  let succeeded = false;
+  try {
+    if (popup.closed) throw new Error('Plex sign-in was cancelled.');
+    const clientId = getClientId();
+    const pinRes = await fetch(`${PLEX_TV}/pins?strong=true`, { method: 'POST', headers: plexTvHeaders() });
+    if (!pinRes.ok) throw new Error('Could not start Plex sign-in.');
+    const pin = await pinRes.json();
+    if (popup.closed) throw new Error('Plex sign-in was cancelled.');
+    const authUrl = `https://app.plex.tv/auth#?clientID=${encodeURIComponent(clientId)}&code=${encodeURIComponent(pin.code)}&context%5Bdevice%5D%5Bproduct%5D=Watch%20Night`;
+    if (typeof popup.location?.replace === 'function') popup.location.replace(authUrl);
+    else if (popup.location) popup.location.href = authUrl;
+
+    const deadline = Date.now() + timeoutMs;
+    let authToken = '';
+    while (Date.now() < deadline) {
+      const closedBeforeWait = Boolean(popup.closed);
+      if (!closedBeforeWait) await new Promise(r => setTimeout(r, pollMs));
+      const closedNow = closedBeforeWait || Boolean(popup.closed);
+      const check = await fetch(`${PLEX_TV}/pins/${pin.id}?code=${encodeURIComponent(pin.code)}`, {
+        headers: plexTvHeaders(),
+      }).catch(() => null);
+      if (check?.ok) {
+        const data = await check.json();
+        if (data.authToken) { authToken = data.authToken; break; }
+      }
+      if (closedNow) break;
+    }
+    if (!authToken) throw new Error('Plex sign-in was cancelled.');
+    try { popup.close?.(); } catch {}
+    const userRes = await fetch(`${PLEX_TV}/user`, { headers: plexTvHeaders(authToken) });
+    if (!userRes.ok) throw new Error('Could not load Plex account.');
+    const raw = await userRes.json();
+    const user = { id: String(raw.id || ''), name: raw.friendlyName || raw.username || raw.title || 'Viewer', thumb: raw.thumb || '' };
+    writeStore(KEY_TOKEN, authToken);
+    writeStore(KEY_USER, JSON.stringify(user));
+    succeeded = true;
+    return { token: authToken, user };
+  } finally {
+    if (!succeeded) {
+      try { popup.close?.(); } catch {}
+    }
+  }
 }
 
 async function probeConnection(conn, token, timeoutMs, signal) {
@@ -77,7 +119,8 @@ async function probeConnection(conn, token, timeoutMs, signal) {
 }
 
 async function bestConnection(resource, signal) {
-  const conns = (resource.connections || []).filter(c => c.protocol === 'https' || location.protocol === 'http:');
+  const isHttpPage = globalThis.location?.protocol === 'http:';
+  const conns = (resource.connections || []).filter(c => c.protocol === 'https' || isHttpPage);
   const local = conns.filter(c => c.local && !c.relay);
   const wan = conns.filter(c => !c.local && !c.relay);
   const relay = conns.filter(c => c.relay);
@@ -114,7 +157,12 @@ export async function discoverServers(accountToken, signal) {
     headers: plexTvHeaders(accountToken),
     signal: AbortSignal.any([AbortSignal.timeout(12_000), signal].filter(Boolean)),
   });
-  if (!res.ok) throw new Error('Could not list Plex servers.');
+  if (res.status === 401) {
+    throw Object.assign(new Error('Your Plex session expired. Sign in again.'), { status: 401 });
+  }
+  if (!res.ok) {
+    throw Object.assign(new Error('Could not list Plex servers.'), { status: res.status });
+  }
   const list = await res.json();
   const servers = list
     .filter(r => String(r.provides || '').includes('server') && r.accessToken)
@@ -326,27 +374,105 @@ const SORT_MAP = {
   random: 'random',
 };
 
+function putBounded(map, key, val, limit = 1200) {
+  map.delete(key);
+  map.set(key, val);
+  while (map.size > limit) map.delete(map.keys().next().value);
+}
+
+function sortMergedItems(items, sort = 'title', order = 'asc', seed = '0') {
+  const copy = items.slice();
+  if (sort === 'random') {
+    const hash = key => {
+      let h = 2166136261;
+      const s = `${seed}:${key}`;
+      for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+      return h >>> 0;
+    };
+    return copy.sort((a, b) => hash(`${a.serverId}:${a.id}`) - hash(`${b.serverId}:${b.id}`));
+  }
+  if (sort === 'runtime') {
+    const dir = order === 'desc' ? -1 : 1;
+    return copy.sort((a, b) => dir * ((Number(a.duration) || 0) - (Number(b.duration) || 0)));
+  }
+  if (sort === 'year') {
+    const dir = order === 'asc' ? 1 : -1;
+    return copy.sort((a, b) => dir * ((Number(a.year) || 0) - (Number(b.year) || 0)));
+  }
+  if (sort === 'added') {
+    const dir = order === 'asc' ? 1 : -1;
+    return copy.sort((a, b) => dir * ((Number(a.addedAt) || 0) - (Number(b.addedAt) || 0)));
+  }
+  const dir = order === 'desc' ? -1 : 1;
+  return copy.sort((a, b) => dir * String(a.sortTitle || a.title || '').localeCompare(String(b.sortTitle || b.title || '')));
+}
+
 export function createPlexLibraryAdapter(getServers) {
   const artCache = new Map();
+  const availCache = new Map();
+  const aliasCache = new Map();
+  const descriptorCache = new Map();
+
   const findServer = id => {
     const list = getServers();
     return id ? list.find(s => s.machineId === id) : list.find(s => s.owned) || list[0] || null;
   };
   const cacheArt = (serverId, id, paths) => {
-    const k = `${serverId}:${id}`;
-    artCache.delete(k);
-    artCache.set(k, paths);
-    while (artCache.size > 1200) artCache.delete(artCache.keys().next().value);
+    putBounded(artCache, `${serverId}:${id}`, paths, 1200);
   };
+  const extractArtPaths = x => ({
+    poster: x.type === 'episode' ? x.grandparentThumb || x.parentThumb || x.thumb : x.thumb,
+    landscape: x.thumb || x.art,
+    backdrop: x.art || x.grandparentArt,
+    logo: ['movie', 'show'].includes(x.type)
+      ? (Array.isArray(x.Image) ? x.Image.find(i => i?.type === 'clearLogo')?.url : undefined)
+      : undefined,
+  });
+
+  function aliasItem(originServerId, originItemId, resolved) {
+    const targetServer = resolved?.server;
+    const meta = resolved?.meta;
+    if (!targetServer?.machineId || !meta?.ratingKey) return;
+    const targetId = String(meta.ratingKey);
+    const paths = extractArtPaths(meta);
+    cacheArt(targetServer.machineId, targetId, paths);
+    if (originServerId && originItemId) {
+      putBounded(aliasCache, `${originServerId}:${originItemId}`, {
+        serverId: targetServer.machineId,
+        itemId: targetId,
+      }, 400);
+    }
+  }
+
+  async function resolveTarget(serverId, rawItemId, signal) {
+    const itemId = String(rawItemId || '').split(':')[0];
+    const direct = findServer(serverId);
+    if (direct) return { server: direct, itemId };
+    if (serverId && itemId) {
+      const alias = aliasCache.get(`${serverId}:${itemId}`);
+      if (alias) {
+        const aliasedServer = findServer(alias.serverId);
+        if (aliasedServer) return { server: aliasedServer, itemId: alias.itemId };
+      }
+      const desc = descriptorCache.get(`${serverId}:${itemId}`);
+      if (desc) {
+        const matched = await resolveMediaForViewer(getServers(), desc, signal);
+        if (matched?.server && matched?.meta?.ratingKey) {
+          aliasItem(serverId, itemId, matched);
+          return { server: matched.server, itemId: String(matched.meta.ratingKey), meta: matched.meta };
+        }
+      }
+    }
+    return { server: null, itemId };
+  }
+
   const mapItem = (server, x, extra = {}) => {
     const id = String(x.ratingKey);
-    const poster = x.type === 'episode' ? x.grandparentThumb || x.parentThumb || x.thumb : x.thumb;
-    const landscape = x.thumb || x.art;
-    const backdrop = x.art || x.grandparentArt;
-    const logo = ['movie', 'show'].includes(x.type)
-      ? (Array.isArray(x.Image) ? x.Image.find(i => i?.type === 'clearLogo')?.url : undefined)
-      : undefined;
+    const { poster, landscape, backdrop, logo } = extractArtPaths(x);
     cacheArt(server.machineId, id, { poster, landscape, backdrop, logo });
+    const isPlayableLeaf = ['movie', 'episode'].includes(x.type);
+    const available = isPlayableLeaf ? (Array.isArray(x.Media) ? Boolean(pickMedia(x)) : true) : undefined;
+    if (isPlayableLeaf) putBounded(availCache, `${server.machineId}:${id}`, available, 1200);
     const durSec = Number(x.duration || 0) / 1000;
     const viewOffsetSec = Number(x.viewOffset || 0) > 0 ? Math.round(Number(x.viewOffset) / 1000) : undefined;
     const hasProgress = viewOffsetSec && viewOffsetSec >= 10 && (!durSec || viewOffsetSec <= durSec * 0.92);
@@ -402,7 +528,7 @@ export function createPlexLibraryAdapter(getServers) {
       hasLandscape: Boolean(landscape),
       hasBackdrop: Boolean(backdrop),
       hasLogo: Boolean(logo),
-      ...(['movie', 'episode'].includes(x.type) ? { available: true, summary: String(x.summary || '').slice(0, 500) } : {}),
+      ...(isPlayableLeaf ? { available, summary: String(x.summary || '').slice(0, 500) } : {}),
       ...(hasProgress ? { viewOffset: viewOffsetSec } : {}),
       ...detail,
     };
@@ -415,20 +541,45 @@ export function createPlexLibraryAdapter(getServers) {
     if (action === 'library.room') return { progress: { history: [] }, roomItems: [] };
     if (action === 'library.availability') {
       const ids = String(params.items || '').split(',').filter(Boolean);
-      return { items: ids.map(id => ({ id, available: true })) };
+      const server = findServer(params.server);
+      return {
+        items: ids.map(id => {
+          const rawId = String(id).split(':')[0];
+          const known = server ? availCache.get(`${server.machineId}:${rawId}`) : undefined;
+          return { id, available: known ?? true };
+        }),
+      };
     }
     if (action === 'library.shelves') {
-      const server = findServer(params.server);
-      if (!server) return { continueWatching: [], recentlyAdded: [] };
+      const targets = params.server ? [findServer(params.server)].filter(Boolean) : servers;
+      if (!targets.length) return { continueWatching: [], recentlyAdded: [] };
       const ex = 'excludeElements=Role,Director,Writer,Producer,Country,Similar,Guid,Rating,UltraBlurColors,Field';
-      const [onDeck, recent] = await Promise.all([
-        plexJson(server, `/library/onDeck?${ex}&X-Plex-Container-Start=0&X-Plex-Container-Size=20`, signal).catch(() => null),
-        plexJson(server, `/library/recentlyAdded?${ex}&excludeFields=summary,tagline&X-Plex-Container-Start=0&X-Plex-Container-Size=24`, signal).catch(() => null),
-      ]);
       const okType = x => ['movie', 'episode', 'show', 'season'].includes(x?.type) && x.ratingKey;
+      const perServer = await Promise.all(targets.map(async s => {
+        const [onDeck, recent] = await Promise.all([
+          plexJson(s, `/library/onDeck?${ex}&X-Plex-Container-Start=0&X-Plex-Container-Size=20`, signal).catch(() => null),
+          plexJson(s, `/library/recentlyAdded?${ex}&excludeFields=summary,tagline&X-Plex-Container-Start=0&X-Plex-Container-Size=24`, signal).catch(() => null),
+        ]);
+        return {
+          server: s,
+          onDeck: (onDeck?.MediaContainer?.Metadata || []).filter(okType),
+          recent: (recent?.MediaContainer?.Metadata || []).filter(okType),
+        };
+      }));
+      if (perServer.length === 1) {
+        const [{ server, onDeck, recent }] = perServer;
+        return {
+          continueWatching: onDeck.map(x => mapItem(server, x)),
+          recentlyAdded: recent.map(x => mapItem(server, x)),
+        };
+      }
+      const deckPairs = perServer.flatMap(({ server, onDeck }) => onDeck.map(x => [server, x]));
+      deckPairs.sort((a, b) => Number(b[1].lastViewedAt || b[1].updatedAt || 0) - Number(a[1].lastViewedAt || a[1].updatedAt || 0));
+      const recentPairs = perServer.flatMap(({ server, recent }) => recent.map(x => [server, x]));
+      recentPairs.sort((a, b) => Number(b[1].addedAt || 0) - Number(a[1].addedAt || 0));
       return {
-        continueWatching: (onDeck?.MediaContainer?.Metadata || []).filter(okType).map(x => mapItem(server, x)),
-        recentlyAdded: (recent?.MediaContainer?.Metadata || []).filter(okType).map(x => mapItem(server, x)),
+        continueWatching: deckPairs.slice(0, 20).map(([s, x]) => mapItem(s, x)),
+        recentlyAdded: recentPairs.slice(0, 24).map(([s, x]) => mapItem(s, x)),
       };
     }
     if (action === 'library.filters') {
@@ -445,34 +596,84 @@ export function createPlexLibraryAdapter(getServers) {
       };
     }
     if (action === 'library.item') {
-      const server = findServer(params.server);
-      if (!server || !params.item) throw new Error('Item not found.');
-      const data = await plexJson(server, `/library/metadata/${encodeURIComponent(String(params.item).split(':')[0])}?includeRelated=0`, signal);
-      const meta = data.MediaContainer?.Metadata?.[0];
+      if (!params.item) throw new Error('Item not found.');
+      const resolved = await resolveTarget(params.server, params.item, signal);
+      if (!resolved.server) throw new Error('Item not found.');
+      const meta = resolved.meta || (
+        await plexJson(resolved.server, `/library/metadata/${encodeURIComponent(resolved.itemId)}?includeRelated=0`, signal)
+      ).MediaContainer?.Metadata?.[0];
       if (!meta) throw new Error('Item not found.');
-      return { item: mapItem(server, meta, { detail: true }) };
+      return { item: mapItem(resolved.server, meta, { detail: true }) };
     }
     if (action === 'library.browse') {
-      if (!params.section && !params.parent) {
-        const all = await Promise.all(servers.map(async s => {
-          const secs = await getSections(s, signal).catch(() => []);
-          return secs.map(d => ({
-            id: String(d.key),
-            type: 'section',
-            title: String(d.title || 'Library'),
-            sectionType: d.type,
-            serverId: s.machineId,
-            serverName: s.name,
-            source: 'plex',
-          }));
-        }));
-        return { items: all.flat() };
-      }
-      const server = findServer(params.server);
-      if (!server) return { items: [], total: 0, nextOffset: null };
+      const term = String(params.q || '').trim();
       const offset = Math.max(0, Number(params.offset) || 0);
       const limit = Math.min(100, Math.max(20, Number(params.limit) || 60));
       const ex = 'Role,Director,Writer,Producer,Country,Similar,Guid,Rating,UltraBlurColors,Field';
+      if (!params.section && !params.parent) {
+        if (!term) {
+          const all = await Promise.all(servers.map(async s => {
+            const secs = await getSections(s, signal).catch(() => []);
+            return secs.map(d => ({
+              id: String(d.key),
+              type: 'section',
+              title: String(d.title || 'Library'),
+              sectionType: d.type,
+              serverId: s.machineId,
+              serverName: s.name,
+              source: 'plex',
+            }));
+          }));
+          return { items: all.flat() };
+        }
+        const targets = params.server ? [findServer(params.server)].filter(Boolean) : servers;
+        if (!targets.length) return { items: [], total: 0, nextOffset: null };
+        const fetchCap = 100;
+        const q = new URLSearchParams({
+          excludeElements: ex,
+          excludeFields: 'summary,tagline',
+          title: term,
+          'X-Plex-Container-Start': '0',
+          'X-Plex-Container-Size': String(fetchCap),
+        });
+        const sortKey = SORT_MAP[params.sort];
+        if (sortKey && sortKey !== 'random') {
+          q.set('sort', `${sortKey}:${params.order === 'desc' ? 'desc' : 'asc'}`);
+        }
+        const okVideo = x => ['movie', 'show', 'episode'].includes(x?.type) && x.ratingKey;
+        const settled = await Promise.allSettled(targets.map(async s => {
+          const data = await plexJson(s, `/library/all?${q}`, signal);
+          const rawList = data.MediaContainer?.Metadata || [];
+          const totalSize = Number(data.MediaContainer?.totalSize ?? rawList.length);
+          return {
+            items: rawList.filter(okVideo).map(x => mapItem(s, x)),
+            capped: rawList.length >= fetchCap && totalSize > fetchCap,
+          };
+        }));
+        const fulfilled = settled.filter(r => r.status === 'fulfilled').map(r => r.value);
+        if (!fulfilled.length) {
+          const firstErr = settled.find(r => r.status === 'rejected')?.reason;
+          throw firstErr || new Error('Search failed.');
+        }
+        const partial = fulfilled.length < settled.length;
+        const limited = fulfilled.some(f => f.capped);
+        const merged = sortMergedItems(
+          fulfilled.flatMap(f => f.items),
+          params.sort || 'title',
+          params.order || 'asc',
+          params.seed || '0',
+        );
+        const page = merged.slice(offset, offset + limit);
+        return {
+          items: page,
+          total: merged.length,
+          nextOffset: offset + page.length < merged.length ? offset + page.length : null,
+          ...(partial ? { partial: true } : {}),
+          ...(limited ? { limited: true } : {}),
+        };
+      }
+      const server = findServer(params.server);
+      if (!server) return { items: [], total: 0, nextOffset: null };
       if (params.parent) {
         const pId = encodeURIComponent(String(params.parent).split(':')[0]);
         const isCol = params.parentType === 'collection';
@@ -494,7 +695,7 @@ export function createPlexLibraryAdapter(getServers) {
         'X-Plex-Container-Start': String(offset),
         'X-Plex-Container-Size': String(limit),
       });
-      if (params.q) q.set('title', String(params.q).trim());
+      if (term) q.set('title', term);
       if (params.genre) q.set('genre', String(params.genre));
       if (params.year) q.set('year', String(params.year));
       const sortKey = SORT_MAP[params.sort];
@@ -513,12 +714,14 @@ export function createPlexLibraryAdapter(getServers) {
   }
 
   async function artwork(url, signal) {
-    const parsed = new URL(url, location.origin);
+    const base = globalThis.location?.origin || 'https://watchnight.invalid';
+    const parsed = new URL(url, base);
     const serverId = parsed.searchParams.get('server') || '';
-    const itemId = parsed.searchParams.get('item') || '';
+    const rawItemId = parsed.searchParams.get('item') || '';
     const kind = parsed.searchParams.get('kind') || 'poster';
-    const server = findServer(serverId);
-    const entry = artCache.get(`${server?.machineId}:${itemId}`);
+    const resolved = await resolveTarget(serverId, rawItemId, signal);
+    const server = resolved.server;
+    const entry = server ? artCache.get(`${server.machineId}:${resolved.itemId}`) : null;
     const path = entry?.[kind];
     if (!server || !path) throw new Error('No art');
     const dims = kind === 'backdrop' ? [1280, 720] : kind === 'landscape' ? [480, 270] : kind === 'logo' ? [600, 240] : [300, 450];
@@ -530,13 +733,26 @@ export function createPlexLibraryAdapter(getServers) {
     return res.blob();
   }
 
-  function seedArt(serverId, itemId, thumb) {
-    if (!serverId || !itemId || !thumb) return;
-    const k = `${serverId}:${itemId}`;
-    const existing = artCache.get(k);
-    if (existing?.poster) return;
-    cacheArt(serverId, itemId, { ...(existing || {}), poster: thumb });
+  function seedArt(serverId, itemId, thumb, descriptor = null) {
+    if (!serverId || !itemId) return;
+    const cleanId = String(itemId).split(':')[0];
+    const k = `${serverId}:${cleanId}`;
+    if (thumb) {
+      const existing = artCache.get(k);
+      if (!existing?.poster) {
+        cacheArt(serverId, cleanId, { ...(existing || {}), poster: thumb });
+      }
+    }
+    if (descriptor && (descriptor.guid || descriptor.extraGuids?.length) && Number(descriptor.durationMs) > 0) {
+      putBounded(descriptorCache, k, {
+        originMachineId: serverId,
+        ratingKey: cleanId,
+        guid: descriptor.guid || '',
+        extraGuids: Array.isArray(descriptor.extraGuids) ? descriptor.extraGuids : [],
+        durationMs: Number(descriptor.durationMs),
+      }, 400);
+    }
   }
 
-  return { request, artwork, findServer, seedArt };
+  return { request, artwork, findServer, seedArt, aliasItem };
 }

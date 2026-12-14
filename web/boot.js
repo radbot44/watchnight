@@ -107,11 +107,15 @@ if (document.documentElement.dataset.signedIn) {
     signinBtn.onclick = async () => {
       const errEl = $('lobby-error');
       if (errEl) errEl.hidden = true;
+      // Open the auth popup synchronously during the click gesture before any
+      // async module import or PIN request so Safari/iOS popup blockers allow it.
+      const popup = window.open('about:blank', 'watchnight-plex-auth', 'width=520,height=680');
       signinBtn.disabled = true;
       try {
         const mod = await loadApp();
-        await mod.startSignIn();
+        await mod.startSignIn(popup);
       } catch (err) {
+        try { popup?.close(); } catch {}
         if (errEl) {
           errEl.textContent = err?.message || 'Could not load WatchNight.';
           errEl.hidden = false;

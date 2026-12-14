@@ -17,6 +17,8 @@ import {
 const EMPTY_TTL_MS = 6 * 3600_000;
 const HEARTBEAT_MS = 4_000;
 const ENDING_COUNTDOWN_MS = 10_000;
+const EOF_EARLY_MARGIN_SEC = 15;
+const EOF_IMMEDIATE_MARGIN_SEC = 3;
 const MAX_QUEUE = 100;
 const MAX_HISTORY = 50;
 const MEDIA_KEYS = [
@@ -83,6 +85,9 @@ export class RoomDurableObject extends DurableObject {
     this.sockets = new Map();
     this.heartbeatTimer = null;
     this.endingTimer = null;
+    this.eofTimer = null;
+    this.pendingEof = null;
+    this.lastPing = null;
     this.roomId = null;
     this.room = null;
     this.creatorName = 'Host';
@@ -100,9 +105,19 @@ export class RoomDurableObject extends DurableObject {
         this.broadcast();
         void this.checkExpiry();
       },
-      onEffect: (_room, effect) => {
+      onEffect: (room, effect) => {
+        if (effect.type === 'cancel-autoplay') {
+          this.downgradeCountdown(room);
+          this.syncCountdown();
+        }
+        if (effect.type === 'remove') {
+          this.freezeClosedRoom(room);
+          this.clearPendingEof();
+          this.syncCountdown();
+          if (effect.save !== false) void this.save(room);
+        }
         if (effect.type === 'started' || effect.type === 'save' || effect.type === 'checkpoint') {
-          void this.save();
+          void this.save(room);
         }
         if (effect.type === 'kicked') {
           for (const vid of effect.viewerIds || []) {
@@ -124,6 +139,35 @@ export class RoomDurableObject extends DurableObject {
         }
       },
     });
+  }
+
+  downgradeCountdown(room) {
+    if (!room?.ending?.countdown) return;
+    room.ending = {
+      state: endingState({ next: room.ending.next }),
+      completed: room.ending.completed,
+      next: room.ending.next,
+    };
+  }
+
+  freezeClosedRoom(room) {
+    if (!room) return;
+    const now = this.clock.now();
+    room.position = timelinePosition(room, now);
+    room.changedAt = now;
+    room.startAt = undefined;
+    room.pauseAt = undefined;
+    if (room.state) room.state.paused = true;
+    room.manualPaused = true;
+    this.downgradeCountdown(room);
+  }
+
+  clearPendingEof() {
+    if (this.eofTimer) {
+      clearTimeout(this.eofTimer);
+      this.eofTimer = null;
+    }
+    this.pendingEof = null;
   }
 
   async ensureLoaded() {
@@ -205,7 +249,9 @@ export class RoomDurableObject extends DurableObject {
           this.syncHeartbeat();
           return;
         }
-        const payload = JSON.stringify({ type: 'ping', t: Date.now() });
+        const wall = Date.now();
+        this.lastPing = { wall, mono: performance.now() };
+        const payload = JSON.stringify({ type: 'ping', t: wall });
         for (const [viewerId, ws] of this.sockets) {
           try {
             ws.send(payload);
@@ -218,6 +264,7 @@ export class RoomDurableObject extends DurableObject {
     } else if (this.sockets.size === 0 && this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+      this.lastPing = null;
     }
   }
 
@@ -255,6 +302,53 @@ export class RoomDurableObject extends DurableObject {
     }, Math.max(0, countdown.endsAt - this.clock.now()));
   }
 
+  completeMediaInStep(room, endedVersion, offeredMedia) {
+    if (!room.media || room.mediaVersion !== endedVersion || room.state.paused) return false;
+    const pos = timelinePosition(room, this.clock.now());
+    if (pos < (room.media.duration || 0) - (EOF_IMMEDIATE_MARGIN_SEC + 0.05)) return false;
+    this.clearPendingEof();
+    this.pushHistory(room, room.media, 'completed', room.media.duration);
+    const completed = decorateQueueItem(room.history[0], { entryId: room.history[0].id });
+    const nextQueued = room.queue[0] ? decorateQueueItem(room.queue[0], { source: 'queue' }) : null;
+    const offered = !nextQueued ? offeredMedia : null;
+    room.lastEndedVersion = room.mediaVersion;
+    room.queueRevision++;
+    room.ending = null;
+    this.loadMediaInStep(room, null);
+    const now = this.clock.now();
+    const countdown = nextQueued && room.autoplay
+      ? { endsAt: now + ENDING_COUNTDOWN_MS, durationMs: ENDING_COUNTDOWN_MS }
+      : null;
+    room.ending = {
+      state: endingState({ countdown, next: nextQueued, offer: offered }),
+      completed,
+      next: nextQueued || decorateQueueItem(offered, { source: 'offer' }),
+      ...(countdown ? { countdown } : {}),
+      ...(offered ? { offerItem: offered } : {}),
+    };
+    return true;
+  }
+
+  armPendingEof(endedVersion, remainingUntilGateSec, offeredMedia) {
+    if (this.pendingEof?.version === endedVersion) {
+      if (offeredMedia && !this.pendingEof.offered) this.pendingEof.offered = offeredMedia;
+      return;
+    }
+    this.clearPendingEof();
+    const entry = { version: endedVersion, offered: offeredMedia || null };
+    this.pendingEof = entry;
+    const delayMs = Math.max(25, Math.ceil(remainingUntilGateSec * 1000) + 25);
+    this.eofTimer = setTimeout(() => {
+      if (this.pendingEof !== entry || !this.room || this.room.closed) return;
+      this.eofTimer = null;
+      const offer = entry.offered;
+      this.pendingEof = null;
+      void this.changeQueue(room => {
+        this.completeMediaInStep(room, endedVersion, offer);
+      }).catch(() => this.reportSaveFailure());
+    }, delayMs);
+  }
+
   reportSaveFailure() {
     for (const ws of this.sockets.values()) {
       try { ws.send(JSON.stringify({ type: 'error', message: 'Could not save the queue. Try again.' })); } catch {}
@@ -265,6 +359,7 @@ export class RoomDurableObject extends DurableObject {
     if (this.sockets.size === 0) {
       this.syncHeartbeat();
       clearTimeout(this.endingTimer);
+      this.clearPendingEof();
       this.countdown = undefined;
       if (this.room) this.coordinator.delete(this.room.roomId);
       this.room = null;
@@ -302,6 +397,7 @@ export class RoomDurableObject extends DurableObject {
   }
 
   loadMediaInStep(room, media, startPosition = 0) {
+    this.clearPendingEof();
     if (media) {
       room.ending = null;
       room.lastEndedVersion = null;
@@ -453,6 +549,15 @@ export class RoomDurableObject extends DurableObject {
     let session = null;
     let dropped = false;
     let joining = false;
+    const rtts = [];
+    const recordRtt = ms => {
+      if (!Number.isFinite(ms) || ms < 0 || ms > 3000) return undefined;
+      const mono = performance.now();
+      while (rtts.length && mono - rtts[0].at > 30_000) rtts.shift();
+      rtts.push({ at: mono, ms });
+      if (rtts.length > 8) rtts.shift();
+      return rtts;
+    };
     const joinTimer = setTimeout(() => {
       if (!session && !dropped) try { server.close(4001, 'Join timeout'); } catch {}
     }, 10_000);
@@ -470,7 +575,15 @@ export class RoomDurableObject extends DurableObject {
             try { server.close(4002, 'Presence timed out'); } catch {}
             return;
           }
-          this.coordinator.run(this.room, { type: 'touch', viewerId: session.viewerId });
+          const observedMs = this.lastPing && msg.t === this.lastPing.wall
+            ? Math.max(0, performance.now() - this.lastPing.mono)
+            : Number(msg.rttMs);
+          const samples = recordRtt(observedMs);
+          this.coordinator.run(this.room, {
+            type: 'touch',
+            viewerId: session.viewerId,
+            ...(samples ? { rtts: samples } : {}),
+          });
         }
         return;
       }
@@ -482,7 +595,12 @@ export class RoomDurableObject extends DurableObject {
             try { server.close(4002, 'Presence timed out'); } catch {}
             return;
           }
-          this.coordinator.run(this.room, { type: 'touch', viewerId: session.viewerId });
+          const samples = recordRtt(Number(msg.rttMs));
+          this.coordinator.run(this.room, {
+            type: 'touch',
+            viewerId: session.viewerId,
+            ...(samples ? { rtts: samples } : {}),
+          });
         }
         const serverSentAt = this.clock.now();
         try {
@@ -522,12 +640,13 @@ export class RoomDurableObject extends DurableObject {
         const name = safeStr(msg.displayName, 40) || 'Viewer';
         const viewerId = safeStr(msg.viewerId, 64) || crypto.randomUUID();
         if (!this.room || this.room.closed) {
+          const hasCreator = Boolean(this.room?.creatorId);
           this.mountRoom({
             roomId: this.roomId,
-            creatorId: this.room?.creatorId || userId,
-            creatorName: name,
+            creatorId: hasCreator ? this.room.creatorId : userId,
+            creatorName: hasCreator ? (this.creatorName || 'Host') : name,
             media: this.room?.media || null,
-            paused: this.room ? Boolean(this.room.state?.paused) : true,
+            paused: true,
             position: this.room ? timelinePosition(this.room, this.clock.now()) : 0,
           });
         }
@@ -601,6 +720,7 @@ export class RoomDurableObject extends DurableObject {
       }
 
       if (msg.type === 'ended') {
+        const offered = msg.nextEpisode ? sanitizeMedia(msg.nextEpisode, actor.name) : null;
         await this.changeQueue(room => {
           if (
             !room.media &&
@@ -608,42 +728,27 @@ export class RoomDurableObject extends DurableObject {
             room.ending?.state === 'finished' &&
             msg.mediaVersion &&
             msg.mediaVersion === room.lastEndedVersion &&
-            msg.nextEpisode
+            offered
           ) {
-            const offered = sanitizeMedia(msg.nextEpisode, actor.name);
-            if (offered) {
-              room.ending = {
-                state: 'offer',
-                completed: room.ending.completed,
-                next: decorateQueueItem(offered, { source: 'offer' }),
-                offerItem: offered,
-              };
-              room.revision++;
-            }
+            room.ending = {
+              state: 'offer',
+              completed: room.ending.completed,
+              next: decorateQueueItem(offered, { source: 'offer' }),
+              offerItem: offered,
+            };
+            room.revision++;
             return;
           }
           if (!room.media || room.mediaVersion !== msg.mediaVersion || room.state.paused) return;
+          const dur = room.media.duration || 0;
           const pos = timelinePosition(room, this.clock.now());
-          if (pos < (room.media.duration || 0) - 3) return;
-          this.pushHistory(room, room.media, 'completed', room.media.duration);
-          const completed = decorateQueueItem(room.history[0], { entryId: room.history[0].id });
-          const nextQueued = room.queue[0] ? decorateQueueItem(room.queue[0], { source: 'queue' }) : null;
-          const offered = !nextQueued && msg.nextEpisode ? sanitizeMedia(msg.nextEpisode, actor.name) : null;
-          room.lastEndedVersion = room.mediaVersion;
-          room.queueRevision++;
-          room.ending = null;
-          this.loadMediaInStep(room, null);
-          const now = this.clock.now();
-          const countdown = nextQueued && room.autoplay
-            ? { endsAt: now + ENDING_COUNTDOWN_MS, durationMs: ENDING_COUNTDOWN_MS }
-            : null;
-          room.ending = {
-            state: endingState({ countdown, next: nextQueued, offer: offered }),
-            completed,
-            next: nextQueued || decorateQueueItem(offered, { source: 'offer' }),
-            ...(countdown ? { countdown } : {}),
-            ...(offered ? { offerItem: offered } : {}),
-          };
+          if (pos >= dur - EOF_IMMEDIATE_MARGIN_SEC) {
+            this.completeMediaInStep(room, msg.mediaVersion, offered);
+            return;
+          }
+          if (pos >= dur - EOF_EARLY_MARGIN_SEC) {
+            this.armPendingEof(msg.mediaVersion, (dur - EOF_IMMEDIATE_MARGIN_SEC) - pos, offered);
+          }
         }).catch(() => this.reportSaveFailure());
         return;
       }
@@ -1069,12 +1174,15 @@ export class RoomDurableObject extends DurableObject {
           return;
         }
         if (this.room.readinessTimedOut && (action === 'media.play' || action === 'media.toggle')) {
-          await this.coordinator.dispatch(this.room, {
+          const { readiness } = snapshotReadiness(this.room);
+          const decision = readiness?.canStart ? 'media.ready.start' : 'media.ready.wait';
+          const res = await this.coordinator.dispatch(this.room, {
             type: 'command',
             actor,
-            command: { action: 'media.ready.start', args: { readinessId: this.room.readinessId } },
+            command: { action: decision, args: { readinessId: this.room.readinessId } },
           });
-          replyOk();
+          if (res?.error) replyErr(res.error.message, res.error.status || 409);
+          else replyOk();
           return;
         }
         const res = await this.coordinator.dispatch(this.room, {

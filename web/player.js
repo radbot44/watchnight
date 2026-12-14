@@ -11,7 +11,7 @@ export const QUALITIES = [
   { id: '720p2', label: '720p · 2 Mbps', bitrate: 2000, resolution: '1280x720' },
 ];
 
-const IS_MOBILE = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+export const IS_MOBILE = /Mobi|Android|iPhone|iPad/i.test(globalThis.navigator?.userAgent || '');
 export const SUPPORTS_WEBCODECS =
   typeof VideoDecoder === 'function' &&
   typeof AudioDecoder === 'function' &&
@@ -81,6 +81,7 @@ function buildPlexHlsParams({ server, ratingKey, mediaIndex = 0, quality, audioI
   });
   if (audioId) params.set('audioStreamID', String(audioId));
   if (burn) {
+    params.set('subtitleStreamID', String(subtitleId));
     params.set('advancedSubtitles', 'burn');
     params.set('subtitleSize', '100');
   }
@@ -122,6 +123,8 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   let sharedAudioCtx = null;
   let activeHls = null;
   let gpuWarmed = false;
+  const mutatedPartSubs = new Set();
+  const lastPartStreams = new Map();
 
   function getAudioContext() {
     if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
@@ -150,7 +153,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     const url = `${uri}/video/:/transcode/universal/stop?session=${encodeURIComponent(session)}&X-Plex-Token=${encodeURIComponent(token)}`;
     fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', keepalive: true }).catch(() => {});
   }
-  window.addEventListener('pagehide', stopPlexTranscode);
+  globalThis.window?.addEventListener?.('pagehide', stopPlexTranscode);
 
   function clearEmbeddedSubtitles() {
     if (!embeddedCueKey) return;
@@ -310,19 +313,27 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     const hlsUrl = `${resolved.server.conn.uri}/video/:/transcode/universal/start.m3u8?${hlsParams}`;
     const hlsPromise = loadHls();
     preparingHls = new AbortController();
-    if (resolved.part?.id && (audioId || subtitleId)) {
+    const partKey = resolved.part?.id ? `${resolved.server.machineId || ''}:${resolved.part.id}` : '';
+    const needClearSub = Boolean(partKey && !subtitleId && mutatedPartSubs.has(partKey));
+    const desiredSig = `${audioId || ''}:${subtitleId || ''}`;
+    if (partKey && (audioId || subtitleId || needClearSub) && lastPartStreams.get(partKey) !== desiredSig) {
       const partParams = new URLSearchParams({
         subtitleStreamID: subtitleId ? String(subtitleId) : '0',
         'X-Plex-Token': resolved.server.accessToken,
       });
       if (audioId) partParams.set('audioStreamID', String(audioId));
-      await fetch(`${resolved.server.conn.uri}/library/parts/${encodeURIComponent(resolved.part.id)}?${partParams}`, {
+      const putOk = await fetch(`${resolved.server.conn.uri}/library/parts/${encodeURIComponent(resolved.part.id)}?${partParams}`, {
         method: 'PUT',
         mode: 'cors',
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
         signal: AbortSignal.any([preparingHls.signal, AbortSignal.timeout(5_000)]),
-      }).catch(() => {});
+      }).then(r => r.ok, () => false);
+      if (putOk) {
+        lastPartStreams.set(partKey, desiredSig);
+        if (subtitleId) mutatedPartSubs.add(partKey);
+        else mutatedPartSubs.delete(partKey);
+      }
       if (gen !== loadGen) return { mode: 'hls', quality };
     }
     await fetch(`${resolved.server.conn.uri}/video/:/transcode/universal/decision?${hlsParams}`, {
@@ -414,7 +425,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       ubu.setVideoOptions?.({
         peakDetect: (prefs.tonemap || 'dynamic') !== 'static',
         debandMode: prefs.deband || 'auto',
-        scalingMode: prefs.scaling || 'high',
+        scalingMode: prefs.scaling || (IS_MOBILE ? 'standard' : 'high'),
       });
       ubu.setBufferPreset?.(prefs.bufferPreset || 'auto');
       ubu.setAudioMode?.(prefs.audioMode || 'normal');

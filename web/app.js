@@ -14,7 +14,7 @@ import {
   getMetadata, getNextEpisodeDescriptor, getStoredAuth, resolveMediaForViewer,
   signInWithPlex, signOutPlex,
 } from './plex.js';
-import { QUALITIES, SUPPORTS_WEBCODECS, createWatchPlayer } from './player.js';
+import { IS_MOBILE, QUALITIES, SUPPORTS_WEBCODECS, createWatchPlayer } from './player.js';
 import { createRoomClient } from './room.js';
 import { startup } from './startup.js';
 
@@ -31,7 +31,7 @@ const DEFAULT_PREFS = {
   hdrMode: 'auto',
   tonemap: 'dynamic',
   deband: 'auto',
-  scaling: 'high',
+  scaling: IS_MOBILE ? 'standard' : 'high',
   bufferPreset: 'auto',
   syncCorrection: 'speed',
   audioMode: 'normal',
@@ -147,6 +147,7 @@ let currentRoomId = null;
 const initialRoomId = parseRoomCode(location.pathname);
 let activeSection = 'media';
 let mediaWork = new AbortController();
+let activeResolved = null;
 let trackInfo = { audioTracks: [], subtitleTracks: [], selectedAudioId: null, selectedSubtitleId: null, format: 'ubuplayer', quality: 'direct' };
 let localSubFile = null;
 let mediaError = '';
@@ -185,10 +186,14 @@ const watchPlayer = createWatchPlayer({
     const endedVersion = st?.mediaVersion;
     if (!st?.media || !endedVersion) return;
     if (!st.hasNext && st.media.type === 'episode') {
-      const server = servers.find(s => s.machineId === st.media.originMachineId);
+      const originServer = servers.find(s => s.machineId === st.media.originMachineId);
+      const server = originServer || activeResolved?.server;
       if (server) {
+        const lookupMedia = originServer || !activeResolved?.meta?.ratingKey
+          ? st.media
+          : { ...st.media, originMachineId: server.machineId, ratingKey: String(activeResolved.meta.ratingKey) };
         const client = roomClient;
-        const lookup = getNextEpisodeDescriptor(server, st.media, auth.user?.name || 'Viewer', mediaWork.signal).catch(() => null);
+        const lookup = getNextEpisodeDescriptor(server, lookupMedia, auth.user?.name || 'Viewer', mediaWork.signal).catch(() => null);
         const timeout = new Promise(resolve => setTimeout(() => resolve(null), 1500));
         void Promise.race([lookup, timeout]).then(nextEp => {
           const cur = roomClient?.getState();
@@ -736,8 +741,11 @@ function renderTransport() {
   const canPiP = Boolean(window.documentPictureInPicture?.requestWindow || (document.pictureInPictureEnabled && !watchPlayer.surface.isUbuPlayer()));
   $('pip').disabled = !hasMedia || !canPiP;
   $('pip').setAttribute('aria-pressed', String(Boolean(pipWindow || document.pictureInPictureElement)));
+  $('theater').disabled = Boolean(pipWindow);
+  $('fullscreen').disabled = Boolean(pipWindow);
+  const timedOut = Boolean(st?.readiness?.timedOut);
   $('join-playback').hidden = !hasMedia || (!blocked && !canPlay);
-  $('join-playback').disabled = !blocked && (!canPlay || Boolean(st?.waitingForReady));
+  $('join-playback').disabled = !blocked && (!canPlay || (Boolean(st?.waitingForReady) && !timedOut));
   setBtn($('join-playback'), blocked || paused ? 'play' : 'pause');
   $('join-playback').title = $('join-playback').ariaLabel = blocked ? 'Join playback' : paused ? 'Play' : 'Pause';
   $('player-volume').value = String(prefs.volume);
@@ -748,10 +756,16 @@ function renderTransport() {
     $('details').textContent = st.media.subtitle || '';
     const count = st.viewers?.length || 0;
     $('viewers').textContent = count === 1 ? '1 watching' : `${count} watching`;
+    const blockers = (st.readiness?.blockers || []).filter(Boolean);
+    const blockerNames = blockers.join(', ');
     if (mediaError) $('ready-status').textContent = mediaError;
-    else if (st.readiness?.timedOut) $('ready-status').textContent = 'Press Play to start';
-    else if (st.waitingForReady) $('ready-status').textContent = 'Syncing viewers…';
-    else if (blocked) $('ready-status').textContent = 'Press Play to join playback';
+    else if (timedOut) {
+      $('ready-status').textContent = st.readiness?.canStart
+        ? (blockerNames ? `Waiting on ${blockerNames} — press Play to start anyway` : 'Press Play to start')
+        : (blockerNames ? `Still loading (${blockerNames}) — press Play to keep waiting` : 'Still loading — press Play to keep waiting');
+    } else if (st.waitingForReady) {
+      $('ready-status').textContent = blockerNames ? `Waiting for ${blockerNames}…` : 'Syncing viewers…';
+    } else if (blocked) $('ready-status').textContent = 'Press Play to join playback';
     else $('ready-status').textContent = '';
   } else {
     $('title').textContent = 'Watch together';
@@ -764,8 +778,8 @@ function renderTransport() {
 function seedArtworkList(items) {
   if (!Array.isArray(items)) return;
   for (const item of items) {
-    if (item?.originMachineId && item?.ratingKey && item?.thumb) {
-      plexAdapter.seedArt(item.originMachineId, item.ratingKey, item.thumb);
+    if (item?.originMachineId && item?.ratingKey) {
+      plexAdapter.seedArt(item.originMachineId, item.ratingKey, item.thumb, item);
     }
   }
 }
@@ -1289,6 +1303,7 @@ function resetLocalFileUI() {
 function resetMedia() {
   mediaWork.abort();
   mediaWork = new AbortController();
+  activeResolved = null;
   mediaError = '';
   watchPlayer.stop();
   resetLocalFileUI();
@@ -1326,6 +1341,8 @@ async function handleMediaChange(media) {
     roomClient?.markStreamUnavailable(mediaError);
     return;
   }
+  activeResolved = resolved;
+  plexAdapter.aliasItem(media.originMachineId, media.ratingKey, resolved);
   await watchPlayer.open(resolved, {
     startAt: roomClient?.initialPosition() ?? 0,
     getTarget: () => roomClient?.expectedPosition() ?? roomClient?.initialPosition() ?? 0,
@@ -1384,7 +1401,16 @@ function initPlexServers(pending) {
     if (signal.aborted) return;
     serversPromise = null;
     opening.cancel();
-    if (currentRoomId) showRoomStatus(err.message);
+    if (err?.status === 401) {
+      signOutPlex();
+      auth = { token: '', user: null };
+      servers = [];
+      void library.setCatalog(undefined);
+      if (currentRoomId) leaveRoom({ push: false });
+      else updateAuthUI();
+    } else if (currentRoomId) {
+      showRoomStatus(err.message);
+    }
     $('lobby-error').textContent = err.message;
     $('lobby-error').hidden = false;
   });
@@ -1505,8 +1531,17 @@ setInterval(() => {
 // Timeline scrub & hover tooltip
 const timeline = $('timeline');
 const tooltip = $('timeline-tooltip');
-timeline.addEventListener('pointerdown', () => { scrubbing = true; });
-timeline.addEventListener('pointerup', () => { scrubbing = false; });
+function endScrub() {
+  scrubbing = false;
+}
+timeline.addEventListener('pointerdown', () => {
+  scrubbing = true;
+  window.addEventListener('pointerup', endScrub, { once: true });
+  window.addEventListener('pointercancel', endScrub, { once: true });
+});
+timeline.addEventListener('pointerup', endScrub);
+timeline.addEventListener('pointercancel', endScrub);
+timeline.addEventListener('blur', endScrub);
 timeline.addEventListener('input', () => {
   const dur = Number(timeline.max) || 0;
   const val = Number(timeline.value) || 0;
@@ -1531,7 +1566,81 @@ timeline.addEventListener('pointermove', e => {
 });
 timeline.addEventListener('pointerleave', () => { tooltip.hidden = true; });
 
+// Desktop video surface click-to-toggle, double-click fullscreen, and idle mouse chrome auto-hide
+const stageEl = $('stage');
+let lastStagePointer = 'mouse';
+let stageClickTimer = null;
+let desktopIdleTimer = null;
+
+function isVideoSurfaceTarget(target) {
+  return target === $('video') || target === $('ubuplayer-canvas') || target === stageEl;
+}
+function syncDesktopCaptionOffset() {
+  const transport = stageEl.querySelector('.transport');
+  const win = stageEl.ownerDocument.defaultView || window;
+  captions.layout(transport && win.getComputedStyle(transport).pointerEvents !== 'none' ? transport.offsetHeight : 0);
+}
+function wakeDesktopMouse() {
+  clearTimeout(desktopIdleTimer);
+  if (stageEl.ownerDocument.fullscreenElement === stageEl) return;
+  if (stageEl.classList.contains('mouse-idle')) {
+    stageEl.classList.remove('mouse-idle');
+    syncDesktopCaptionOffset();
+  }
+  desktopIdleTimer = setTimeout(() => {
+    if (
+      stageEl.ownerDocument.fullscreenElement === stageEl ||
+      stageEl.classList.contains('paused') ||
+      playerUI.settingsOpen?.() ||
+      stageEl.querySelector('.player-chrome:hover')
+    ) return;
+    stageEl.classList.add('mouse-idle');
+    syncDesktopCaptionOffset();
+  }, 2500);
+}
+stageEl.addEventListener('pointermove', e => {
+  if (e.pointerType === 'mouse') wakeDesktopMouse();
+});
+stageEl.addEventListener('pointerleave', e => {
+  if (e.pointerType === 'mouse') {
+    clearTimeout(desktopIdleTimer);
+    if (stageEl.classList.contains('mouse-idle')) {
+      stageEl.classList.remove('mouse-idle');
+      syncDesktopCaptionOffset();
+    }
+  }
+});
+stageEl.addEventListener('pointerdown', e => {
+  lastStagePointer = e.pointerType || 'mouse';
+  if (e.pointerType === 'mouse') wakeDesktopMouse();
+});
+stageEl.addEventListener('click', e => {
+  if (lastStagePointer !== 'mouse' || e.button !== 0 || !isVideoSurfaceTarget(e.target)) return;
+  if (!roomClient?.getState()?.media) return;
+  clearTimeout(stageClickTimer);
+  stageClickTimer = setTimeout(() => {
+    if ($('stage').classList.contains('blocked') && !$('join-playback').disabled) {
+      $('join-playback').click();
+    } else if (!$('player-play').disabled) {
+      $('player-play').click();
+    } else {
+      playerUI.showChrome?.();
+    }
+  }, 220);
+});
+stageEl.addEventListener('dblclick', e => {
+  if (lastStagePointer !== 'mouse' || !isVideoSurfaceTarget(e.target)) return;
+  if (!roomClient?.getState()?.media) return;
+  e.preventDefault();
+  clearTimeout(stageClickTimer);
+  if (!$('fullscreen').disabled && !$('fullscreen').hidden) $('fullscreen').click();
+});
+
 // PiP
+window.addEventListener('uburoom-theme', () => {
+  if (pipWindow) pipWindow.document.documentElement.dataset.theme = document.documentElement.dataset.theme;
+});
+
 async function togglePiP() {
   if (pipWindow) { pipWindow.close(); return; }
   if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return; }
@@ -1550,14 +1659,18 @@ async function togglePiP() {
     ph.hidden = false;
     holder.append(ph);
     win.document.body.append(stage);
+    win.document.addEventListener('keydown', handleStageKeydown);
     pipWindow = win;
     renderTransport();
+    playerUI.render();
     win.addEventListener('pagehide', () => {
+      win.document.removeEventListener('keydown', handleStageKeydown);
       holder.prepend(stage);
       stage.append(ph);
       ph.hidden = true;
       pipWindow = null;
       renderTransport();
+      playerUI.render();
     }, { once: true });
   } else if (document.pictureInPictureEnabled && !watchPlayer.surface.isUbuPlayer()) {
     await $('video').requestPictureInPicture();
@@ -1567,16 +1680,20 @@ $('pip').onclick = () => void togglePiP().catch(() => {});
 $('pip-return').onclick = () => pipWindow?.close();
 
 // Buttons & header actions
-export async function startSignIn() {
+export async function startSignIn(preOpenedPopup) {
   $('lobby-error').hidden = true;
+  const popup = preOpenedPopup !== undefined
+    ? preOpenedPopup
+    : window.open('about:blank', 'watchnight-plex-auth', 'width=520,height=680');
   $('plex-signin-btn').disabled = true;
   try {
-    auth = await signInWithPlex();
+    auth = await signInWithPlex({ popup });
     updateAuthUI();
     void initPlexServers();
     const inviteCode = parseRoomCode(location.pathname);
     if (inviteCode) enterRoom(inviteCode, { push: false });
   } catch (err) {
+    try { popup?.close(); } catch {}
     $('lobby-error').textContent = err.message;
     $('lobby-error').hidden = false;
   } finally {
@@ -1674,13 +1791,14 @@ $('theater').onclick = () => {
   $('theater').setAttribute('aria-pressed', String(on));
 };
 $('fullscreen').onclick = () => {
+  if (pipWindow) return;
   if (document.fullscreenElement) void document.exitFullscreen();
   else void $('stage').requestFullscreen?.();
 };
 document.addEventListener('fullscreenchange', () => setBtn($('fullscreen'), document.fullscreenElement ? 'fullscreenExit' : 'fullscreen'));
 
-// Keyboard shortcuts matching uburoom
-document.addEventListener('keydown', e => {
+// Keyboard shortcuts matching uburoom (active in both main document and Document PiP)
+function handleStageKeydown(e) {
   if (!currentRoomId || !auth.user || e.metaKey || e.ctrlKey || e.altKey) return;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.target?.isContentEditable) return;
   if (document.querySelector('dialog[open], :popover-open') || pipWindow?.document?.querySelector('dialog[open], :popover-open')) return;
@@ -1692,10 +1810,11 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'j' || e.key === 'J') { e.preventDefault(); roomClient?.sendCommand('media.seek.relative', { seconds: -10 }); showSeekFeedback('−10s', 'left'); }
   else if (e.key === 'l' || e.key === 'L') { e.preventDefault(); roomClient?.sendCommand('media.seek.relative', { seconds: 10 }); showSeekFeedback('+10s', 'right'); }
   else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); $('player-mute').click(); }
-  else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); $('fullscreen').click(); }
-  else if (e.key === 't' || e.key === 'T') { e.preventDefault(); $('theater').click(); }
+  else if (e.key === 'f' || e.key === 'F') { if (!pipWindow) { e.preventDefault(); $('fullscreen').click(); } }
+  else if (e.key === 't' || e.key === 'T') { if (!pipWindow) { e.preventDefault(); $('theater').click(); } }
   else if (e.key === 'c' || e.key === 'C') { if (!$('captions-toggle').disabled) { e.preventDefault(); $('captions-toggle').click(); } }
-});
+}
+document.addEventListener('keydown', handleStageKeydown);
 
 // Touch/focus helpers for controls
 uburoomControls.tabs?.($('section-tabs'), { onSelect: btn => applySectionTab(btn.dataset.section) });
