@@ -351,6 +351,26 @@
   html:not([data-signed-in='true']) body.outside-room .wn-lobby-heading {
     font-size: clamp(var(--font-size-24), 4vw, 2rem);
   }
+  html:not([data-signed-in='true']) body.outside-room .wn-lobby-point {
+    color: color-mix(in srgb, var(--muted) 64%, var(--text));
+  }
+  @media (min-width: 1001px) {
+    html:not([data-signed-in='true']) body.outside-room .wn-lobby-heading {
+      font-size: var(--font-size-34, 34px);
+    }
+  }
+  @media (min-width: 1001px) and (min-height: 700px) {
+    html:not([data-signed-in='true']) body.outside-room main {
+      min-block-size: calc(100dvh - 2 * var(--space-22));
+      display: flex;
+      flex-direction: column;
+    }
+    html:not([data-signed-in='true']) body.outside-room #app {
+      flex: 1;
+      align-content: center;
+      padding-block-end: 8vh;
+    }
+  }
   #section-tab-media[hidden] {
     display: none;
   }
@@ -362,6 +382,18 @@
     padding: 0;
   }
   @media (max-width: 700px) {
+    html:not([data-signed-in='true']) body.outside-room {
+      --wn-lobby-inline-padding: var(--space-16);
+    }
+    html:not([data-signed-in='true']) body.outside-room #account {
+      width: min(100%, 560px);
+      margin-inline: auto;
+      margin-block-end: var(--space-14);
+      padding-inline: calc(var(--wn-lobby-inline-padding) + var(--space-1));
+    }
+    html:not([data-signed-in='true']) body.outside-room #stage-lobby {
+      padding-inline: var(--wn-lobby-inline-padding);
+    }
     .wn-brand-title {
       font-size: 21px;
     }
@@ -394,6 +426,20 @@
     .wn-join-row {
       flex: none;
       width: 100%;
+    }
+  }
+  @media (max-width: 359px) {
+    html:not([data-signed-in='true']) body.outside-room {
+      --wn-lobby-inline-padding: var(--space-12);
+    }
+    html:not([data-signed-in='true']) body.outside-room .wn-brand {
+      gap: var(--space-5);
+    }
+    html:not([data-signed-in='true']) body.outside-room .wn-brand-title {
+      font-size: var(--font-size-18);
+    }
+    html:not([data-signed-in='true']) body.outside-room .wn-uburoom-wordmark {
+      height: var(--space-16);
     }
   }
 }
