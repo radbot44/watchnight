@@ -332,6 +332,15 @@
 }
 
 @layer layout {
+  /* On a direct link the player size is unknown until the first snapshot.
+     Keep Media out of view while the stage above it takes its final size. */
+  body[data-entering-room='restore'] #library-panel,
+  body[data-entering-room] .player-chrome {
+    visibility: hidden;
+  }
+  body[data-entering-room] #room-participants {
+    min-height: 44px;
+  }
   .wn-signed-in-lobby,
   body.outside-room :is(#room-column, #section-tabs) {
     display: none;

@@ -15,12 +15,31 @@ function loadApp() {
   return appPromise;
 }
 
-const hasStoredAuth = Boolean(
-  localStorage.getItem('watchnight.plex.token') && localStorage.getItem('watchnight.plex.user'),
-);
+// Probe Plex while the player modules load. Consume this once, only for the
+// same signed-in account, and keep discovery cancellable on sign-out.
+let restoring;
+export function takeDiscovery(token) {
+  const pending = restoring;
+  restoring = undefined;
+  if (pending?.token === token) return pending;
+  pending?.controller.abort();
+}
 
-if (hasStoredAuth) {
-  void loadApp();
+if (document.documentElement.dataset.signedIn) {
+  const controller = new AbortController();
+  const token = localStorage.getItem('watchnight.plex.token');
+  const promise = import('/plex.js').then(mod => mod.discoverServers(token, controller.signal));
+  promise.catch(() => {}); // initPlexServers reports failures once the UI is mounted.
+  restoring = { token, controller, promise };
+  void loadApp().catch(() => {
+    controller.abort();
+    delete document.body.dataset.enteringRoom;
+    document.body.classList.add('outside-room');
+    $('signed-in-lobby').inert = false;
+    $('library-content').removeAttribute('aria-busy');
+    $('lobby-error').textContent = 'WatchNight could not load. Reload the page to try again.';
+    $('lobby-error').hidden = false;
+  });
 } else {
   let previewSeq = 0;
 

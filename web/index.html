@@ -11,9 +11,23 @@
     <link rel="icon" href="/assets/uburoom-favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/assets/uburoom-favicon.ico" sizes="any" />
     <script>
-      if (localStorage.getItem('watchnight.plex.token') && localStorage.getItem('watchnight.plex.user')) {
-        document.documentElement.dataset.signedIn = 'true';
-      }
+      try {
+        if (JSON.parse(localStorage.getItem('uburoom.appearance'))?.theme === 'light') {
+          document.documentElement.dataset.theme = 'light';
+          document.querySelector('meta[name="theme-color"]').content = '#F8F6F2';
+        }
+      } catch {}
+      try {
+        if (localStorage.getItem('watchnight.plex.token') && JSON.parse(localStorage.getItem('watchnight.plex.user'))?.id) {
+          document.documentElement.dataset.signedIn = 'true';
+          for (const href of ['/plex.js', '/app.js']) {
+            const link = document.createElement('link');
+            link.rel = 'modulepreload';
+            link.href = href;
+            document.head.append(link);
+          }
+        }
+      } catch {}
     </script>
     <script defer src="/theme.js"></script>
     <link rel="stylesheet" href="/styles/uburoom.css" />
@@ -21,7 +35,24 @@
     <link rel="modulepreload" href="/boot.js" />
   </head>
   <body id="watch-body" class="outside-room idle-player">
-    <svg id="icon-sprite" class="icon-sprite" hidden aria-hidden="true" width="0" height="0"></svg>
+    <script>
+      {
+        const body = document.body;
+        const phone = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 700px)').matches;
+        body.dataset.layout = phone ? 'phone' : 'desktop';
+        body.dataset.tabs = phone || matchMedia('(max-width: 1100px)').matches ? 'on' : 'off';
+        if (document.documentElement.dataset.signedIn && /^\/r\/[a-z0-9]{6,16}\/?$/i.test(location.pathname)) {
+          body.classList.remove('outside-room');
+          body.dataset.enteringRoom = 'restore';
+        }
+        try {
+          const [width, height] = JSON.parse(sessionStorage.getItem('uburoom.homeSize') || '[]');
+          if (width === innerWidth && height > 0 && height < 5000)
+            body.style.setProperty('--home-height', height + 'px');
+        } catch {}
+      }
+    </script>
+    <!--initial-icons-->
 
     <main>
       <header class="account" id="account" aria-label="Account and appearance">
@@ -79,7 +110,7 @@
             title="About WatchNight"
             popovertarget="about-popup"
             hidden
-          ></button>
+          ><!--icon:info-circle--></button>
           <button
             id="theme-toggle"
             class="appearance-toggle"
@@ -93,10 +124,10 @@
           </button>
           <span id="account-pill" class="identity-group" hidden>
             <span class="identity quiet" aria-label="Signed in as">
-              <span id="account-icon" class="identity-icon" aria-hidden="true"></span>
+              <span id="account-icon" class="identity-icon" aria-hidden="true"><!--icon:user--></span>
               <span id="account-name" class="identity-name"></span>
             </span>
-            <button id="signout-btn" class="icon-button" type="button" aria-label="Sign out" title="Sign out"></button>
+            <button id="signout-btn" class="icon-button" type="button" aria-label="Sign out" title="Sign out"><!--icon:logout--></button>
           </span>
         </div>
         <section id="about-popup" class="wn-about-popup" popover="auto" aria-labelledby="about-heading">
@@ -115,7 +146,7 @@
               <div id="stage-lobby" class="wn-stage-lobby">
                 <div class="wn-lobby-inner">
                   <div class="wn-lobby-title">
-                    <span id="lobby-room-symbol" class="watch-panel-symbol" aria-hidden="true"></span>
+                    <span id="lobby-room-symbol" class="watch-panel-symbol" aria-hidden="true"><!--icon:armchair-2--></span>
                     <h1 id="lobby-heading" class="wn-lobby-heading">Watch Plex together</h1>
                   </div>
                   <p id="lobby-pitch" class="wn-lobby-pitch">Pick a movie or show, drop a link in chat, and watch in sync.</p>
@@ -160,6 +191,19 @@
                 </div>
               </div>
 
+              <script>
+                if (document.documentElement.dataset.signedIn) {
+                  const el = id => document.getElementById(id);
+                  el('account-name').textContent = JSON.parse(localStorage.getItem('watchnight.plex.user'))?.name || '';
+                  el('signed-in-lobby').append(el('stage-lobby'));
+                  el('signed-in-lobby').inert = true;
+                  el('lobby-pitch').textContent = 'Play something from Media to start a room.';
+                  for (const id of ['about-btn', 'account-pill', 'create-room-btn', 'join-form']) el(id).hidden = false;
+                } else if (/^\/r\/[a-z0-9]{6,16}\/?$/i.test(location.pathname)) {
+                  document.getElementById('lobby-heading').textContent = 'Join the watch party';
+                  document.getElementById('lobby-pitch').textContent = 'Sign in with Plex to hop into this room and watch in sync.';
+                }
+              </script>
               <div id="empty-stage" class="empty-stage">
                 <span class="empty-symbol">
                   <svg class="empty-oomark" viewBox="528.41 544.4 298.99 249.1061" width="68" height="56" aria-hidden="true">
@@ -171,8 +215,8 @@
                 <h1 id="empty-title">Nothing playing yet</h1>
                 <p id="empty-hint" class="empty-hint">Pick a movie or episode from Media below to start watching together.</p>
                 <div class="empty-actions">
-                  <button id="empty-browse" class="empty-browse primary" type="button"></button>
-                  <button id="empty-share" class="empty-share quiet" type="button"></button>
+                  <button id="empty-browse" class="empty-browse primary" type="button"><!--icon:clapperboard--><span>Browse media</span></button>
+                  <button id="empty-share" class="empty-share quiet" type="button"><!--icon:share--><span>Invite</span></button>
                 </div>
               </div>
               <section id="ending-stage" class="ending-stage" aria-label="Playback ended" hidden></section>
@@ -507,6 +551,11 @@
                   <span id="media-symbol" class="watch-panel-symbol" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M3 6.89 A1.5 1.5 0 0 1 4.22 5.42 L8.22 4.64 L6.98 8.43 A0.86 0.86 0 0 0 6.98 8.45 L5.41 8.75 A0.32 0.32 0 0 0 5.15 9.06 V9.83 A0.32 0.32 0 0 0 5.47 10.15 H19.65 A1.35 1.35 0 0 1 21 11.5 V17.85 A2.95 2.95 0 0 1 18.05 20.8 H5.95 A2.95 2.95 0 0 1 3 17.85 Z M10.15 4.27 L14.14 3.5 L12.89 7.31 L8.91 8.08 Z M16.07 3.13 L18.87 2.59 A1.25 1.25 0 0 1 20.33 3.58 L20.57 4.82 A1 1 0 0 1 19.77 5.99 L14.82 6.94 Z" /></svg></span>
                   <span class="watch-panel-title">Media</span>
                 </h2>
+                <div class="library-navigation-history watch-control-group watch-header-actions" aria-hidden="true">
+                  <button type="button" class="library-key watch-control watch-control-icon watch-control-solid-disabled" disabled><!--icon:left--></button>
+                  <button type="button" class="library-key watch-control watch-control-icon watch-control-solid-disabled" disabled><!--icon:right--></button>
+                  <button type="button" class="library-key watch-control watch-control-icon watch-control-solid-disabled" disabled><!--icon:home--></button>
+                </div>
               </div>
               <div class="library-header-right" id="library-header-right">
                 <div class="library-top">
@@ -514,7 +563,7 @@
                 </div>
               </div>
             </header>
-            <div id="library-content" class="library-content"></div>
+            <div id="library-content" class="library-content" aria-busy="true"></div>
           </section>
         </section>
 

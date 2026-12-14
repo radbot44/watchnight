@@ -110,7 +110,10 @@ async function bestConnection(resource, signal) {
 }
 
 export async function discoverServers(accountToken, signal) {
-  const res = await fetch(`${PLEX_TV}/resources?includeHttps=1&includeRelay=1`, { headers: plexTvHeaders(accountToken), signal });
+  const res = await fetch(`${PLEX_TV}/resources?includeHttps=1&includeRelay=1`, {
+    headers: plexTvHeaders(accountToken),
+    signal: AbortSignal.any([AbortSignal.timeout(12_000), signal].filter(Boolean)),
+  });
   if (!res.ok) throw new Error('Could not list Plex servers.');
   const list = await res.json();
   const servers = list

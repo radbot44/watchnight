@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spriteMarkup, svgMarkup, resolveName } from '../upstream/uburoom/shared/icons-data.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'dist', 'public');
@@ -82,6 +83,17 @@ export function stageAssets() {
   for (const name of ['index.html', 'boot.js', 'app.js', 'plex.js', 'player.js', 'room.js', 'style.css', '_headers']) {
     copy(join(root, 'web', name), join(out, name));
   }
+  // Only ship the first paint's icons in the public lobby. The watch app
+  // installs the complete sprite when it mounts.
+  const page = join(out, 'index.html');
+  const needed = new Set(['sun', 'moon'].map(name => resolveName(name)));
+  const html = readFileSync(page, 'utf8').replace(/<!--icon:([\w-]+)-->/g, (_, name) => {
+    needed.add(resolveName(name));
+    return svgMarkup(name);
+  });
+  const sprite = spriteMarkup().replace(/<symbol id="icon-([^"]+)"[^>]*>.*?<\/symbol>/gs,
+    (symbol, id) => needed.has(id) ? symbol : '');
+  writeFileSync(page, html.replace('<!--initial-icons-->', sprite));
 
   for (const rel of [
     'ubuplayer.js',
