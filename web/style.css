@@ -147,14 +147,6 @@
     white-space: nowrap;
   }
 
-  html[data-signed-in='true'] .wn-stage-lobby {
-    --text: var(--chrome-text);
-    --muted: var(--chrome-muted);
-    --card: var(--chrome-card);
-    --elevated: var(--chrome-elevated);
-    --border: var(--chrome-border);
-    --hover: color-mix(in srgb, var(--chrome-elevated), var(--chrome-text) 8%);
-  }
   .wn-stage-lobby {
     color: var(--text);
     width: 100%;
@@ -302,14 +294,6 @@
     text-decoration-color: currentColor;
   }
 
-  .wn-room-empty {
-    margin: 0;
-    padding: var(--space-8) 0;
-    color: var(--muted);
-    font-size: var(--font-size-14);
-    line-height: 1.45;
-  }
-
   span.room-viewer-count {
     cursor: default;
   }
@@ -348,6 +332,64 @@
 }
 
 @layer layout {
+  .wn-signed-in-lobby,
+  body.outside-room :is(#room-column, #section-tabs) {
+    display: none;
+  }
+  html[data-signed-in='true'] body.outside-room #viewing-section {
+    display: none;
+  }
+  html[data-signed-in='true'] body.outside-room .wn-signed-in-lobby {
+    display: block;
+    min-width: 0;
+    padding: 0;
+  }
+  .wn-signed-in-lobby .wn-stage-lobby {
+    display: block;
+    padding: var(--space-20);
+  }
+  .wn-signed-in-lobby .wn-stage-lobby[hidden] {
+    display: none;
+  }
+  .wn-signed-in-lobby .wn-lobby-inner {
+    max-width: none;
+    gap: var(--space-12);
+  }
+  .wn-signed-in-lobby .wn-lobby-pitch {
+    text-wrap: pretty;
+  }
+  .wn-signed-in-lobby .wn-lobby-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .wn-signed-in-lobby .wn-join-row {
+    flex: none;
+  }
+  @media (min-width: 1101px) {
+    html[data-signed-in='true'] body.outside-room:not([data-layout='phone']) .wn-signed-in-lobby {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    html[data-signed-in='true'] body.outside-room:not([data-layout='phone']) .screen-column {
+      grid-column: 1;
+      grid-row: 1;
+    }
+  }
+  body[data-layout='phone'].outside-room .wn-signed-in-lobby {
+    margin-inline: var(--space-12);
+  }
+  body[data-layout='phone'].outside-room #library-heading {
+    display: flex;
+  }
+  @media (min-width: 701px) and (max-width: 1100px) {
+    body:not([data-layout='phone']) .wn-signed-in-lobby .wn-lobby-actions {
+      flex-direction: row;
+    }
+    body:not([data-layout='phone']) .wn-signed-in-lobby .wn-join-row {
+      flex: 1 1 220px;
+    }
+  }
+
   /* The public lobby is not a room. Use the existing state flags on first paint
      and let the normal room layout take over once a session starts. */
   html:not([data-signed-in='true']) body.outside-room #app {
@@ -357,10 +399,7 @@
     width: min(100%, 560px);
     margin-inline: auto;
   }
-  html:not([data-signed-in='true']) body.outside-room :is(#room-column, #library-panel) {
-    display: none;
-  }
-  html:not([data-signed-in='true']) body.outside-room #section-tabs {
+  html:not([data-signed-in='true']) body.outside-room #library-panel {
     display: none;
   }
   html:not([data-signed-in='true']) body.outside-room #stage {

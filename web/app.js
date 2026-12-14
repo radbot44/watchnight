@@ -461,7 +461,7 @@ function syncLayoutMode() {
 }
 function applySectionTab(section) {
   activeSection = section;
-  const tabbed = PHONE_MQ.matches || SINGLE_COL_MQ.matches;
+  const tabbed = Boolean(currentRoomId) && (PHONE_MQ.matches || SINGLE_COL_MQ.matches);
   const map = { room: $('options-panel'), queue: $('queue-panel'), media: $('library-panel') };
   for (const [key, panel] of Object.entries(map)) {
     panel.classList.toggle('section-tab-inactive', tabbed && key !== section);
@@ -815,7 +815,7 @@ function syncQueueEmptyActions(signedIn, inRoom) {
 function renderOutsideRoomPanels() {
   if (currentRoomId) return;
   const signedIn = Boolean(auth.token && auth.user);
-  $('room-people-open').textContent = 'Not in a room';
+  $('room-people-open').textContent = '';
   $('room-copy').disabled = true;
   $('room-share').disabled = true;
   $('room-bar').hidden = true;
@@ -823,10 +823,7 @@ function renderOutsideRoomPanels() {
   roster.classList.remove('has-sync', 'can-kick');
   roster.style.removeProperty('--roster-rows');
   roster.style.gridTemplateColumns = 'minmax(0, 1fr)';
-  const empty = document.createElement('p');
-  empty.className = 'wn-room-empty';
-  empty.textContent = 'Start or join a room to watch with friends.';
-  roster.replaceChildren(empty);
+  roster.replaceChildren();
   queueUI.render();
   syncQueueEmptyActions(signedIn, false);
 }
@@ -1335,6 +1332,9 @@ function updateAuthUI() {
   const signedIn = Boolean(auth.token && auth.user);
   if (signedIn) document.documentElement.dataset.signedIn = 'true';
   else delete document.documentElement.dataset.signedIn;
+  const lobby = $('stage-lobby');
+  if (signedIn && lobby.parentElement !== $('signed-in-lobby')) $('signed-in-lobby').append(lobby);
+  if (!signedIn && lobby.parentElement !== $('stage')) $('ubuplayer-canvas').after(lobby);
   const about = $('about-popup');
   const details = $('lobby-details');
   if (!signedIn && about.matches(':popover-open')) about.hidePopover();
@@ -1349,9 +1349,12 @@ function updateAuthUI() {
   $('library-content').hidden = !signedIn;
   $('lobby-heading').textContent = 'Watch Plex together';
   $('lobby-pitch').textContent = signedIn
-    ? 'Play anything below to open a room, or start an empty one first.'
+    ? 'Pick something from Media to start a room.'
     : 'Pick a movie or show, drop a link in chat, and watch in sync.';
-  if (!currentRoomId) renderOutsideRoomPanels();
+  if (!currentRoomId) {
+    applySectionTab(activeSection);
+    renderOutsideRoomPanels();
+  }
 }
 
 function applyLibraryCatalog() {
@@ -1417,6 +1420,7 @@ function enterRoom(roomId, { push = true } = {}) {
   $('lobby-error').hidden = true;
   if (push && location.pathname !== `/r/${roomId}`) history.pushState(null, '', `/r/${roomId}`);
   document.body.classList.remove('outside-room');
+  applySectionTab(activeSection);
   $('stage-lobby').hidden = true;
   $('empty-stage').hidden = false;
   $('room-copy').disabled = false;
