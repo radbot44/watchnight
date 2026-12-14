@@ -27,6 +27,42 @@
     display: none;
   }
 
+  html[data-signed-in='true'] #stage-lobby .wn-lobby-details,
+  .wn-about-btn[hidden] {
+    display: none;
+  }
+  #account {
+    anchor-name: --watchnight-header;
+  }
+  .wn-about-popup {
+    position: fixed;
+    inset: 4.5rem var(--space-12) auto auto;
+    margin: 0;
+    inline-size: min(380px, calc(100vw - 2 * var(--space-12)));
+    max-block-size: calc(100dvh - 5rem);
+    overflow: auto;
+    padding: var(--space-16);
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+  }
+  @supports (bottom: anchor(top)) {
+    .wn-about-popup {
+      position-anchor: --watchnight-header;
+      inset: calc(anchor(bottom) + var(--space-6)) anchor(right) auto auto;
+    }
+  }
+  .wn-about-popup h2 {
+    margin: 0 0 var(--space-8);
+    font-size: var(--font-size-16);
+  }
+  .wn-lobby-details {
+    display: grid;
+    gap: var(--space-16);
+  }
+
   .wn-brand {
     display: inline-flex;
     align-items: baseline;
@@ -426,6 +462,25 @@
     .wn-join-row {
       flex: none;
       width: 100%;
+    }
+  }
+  @media (max-width: 500px) {
+    html[data-signed-in='true'] #account {
+      flex-wrap: wrap;
+    }
+    html[data-signed-in='true'] #account > .account-actions {
+      flex: 1 1 220px;
+    }
+    #account-pill .identity {
+      min-width: 0;
+    }
+  }
+  @media (max-width: 440px) {
+    @supports not (bottom: anchor(top)) {
+      .wn-about-popup {
+        inset-block-start: 7.5rem;
+        max-block-size: calc(100dvh - 8.5rem);
+      }
     }
   }
   @media (max-width: 359px) {

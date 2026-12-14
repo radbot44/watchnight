@@ -101,6 +101,7 @@ function parseRoomCode(input) {
 mountIconSprite();
 $('account-icon').replaceChildren(icon(document, 'user'));
 setBtn($('signout-btn'), 'logout');
+setBtn($('about-btn'), 'info-circle');
 setBtn($('empty-browse'), 'clapperboard', 'Browse media');
 setBtn($('empty-share'), 'share', 'Invite');
 setBtn($('join-playback'), 'play');
@@ -1334,6 +1335,12 @@ function updateAuthUI() {
   const signedIn = Boolean(auth.token && auth.user);
   if (signedIn) document.documentElement.dataset.signedIn = 'true';
   else delete document.documentElement.dataset.signedIn;
+  const about = $('about-popup');
+  const details = $('lobby-details');
+  if (!signedIn && about.matches(':popover-open')) about.hidePopover();
+  const detailsParent = signedIn ? about : $('lobby-error').parentElement;
+  if (details.parentElement !== detailsParent) detailsParent.append(details);
+  $('about-btn').hidden = !signedIn;
   $('account-pill').hidden = !signedIn;
   $('account-name').textContent = auth.user?.name || '';
   $('plex-signin-btn').hidden = signedIn;
