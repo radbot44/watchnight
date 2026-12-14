@@ -1,3 +1,5 @@
+import { startup } from './startup.js';
+
 const $ = id => document.getElementById(id);
 const DEFAULT_HEADING = 'Watch Plex together';
 const DEFAULT_PITCH = 'Pick a movie or show, drop a link in chat, and watch in sync.';
@@ -15,31 +17,26 @@ function loadApp() {
   return appPromise;
 }
 
-// Probe Plex while the player modules load. Consume this once, only for the
-// same signed-in account, and keep discovery cancellable on sign-out.
-let restoring;
-export function takeDiscovery(token) {
-  const pending = restoring;
-  restoring = undefined;
-  if (pending?.token === token) return pending;
-  pending?.controller.abort();
-}
-
 if (document.documentElement.dataset.signedIn) {
+  const opening = startup.beginMedia($('library-content'));
+  // Start discovery and the watch app together. The app takes ownership of
+  // this read only if the stored account is still the same when it mounts.
   const controller = new AbortController();
   const token = localStorage.getItem('watchnight.plex.token');
   const promise = import('/plex.js').then(mod => mod.discoverServers(token, controller.signal));
-  promise.catch(() => {}); // initPlexServers reports failures once the UI is mounted.
-  restoring = { token, controller, promise };
-  void loadApp().catch(() => {
+  promise.catch(() => {}); // The discovery consumer reports errors.
+  const mounted = loadApp().then(app => app.startWatch({ token, controller, promise })).catch(() => {
     controller.abort();
-    delete document.body.dataset.enteringRoom;
+    startup.cancelEntry();
+    startup.cancel('room');
+    opening.cancel();
     document.body.classList.add('outside-room');
-    $('signed-in-lobby').inert = false;
-    $('library-content').removeAttribute('aria-busy');
     $('lobby-error').textContent = 'WatchNight could not load. Reload the page to try again.';
     $('lobby-error').hidden = false;
   });
+  startup.shell.wait('watch app', mounted);
+  startup.shell.finished.then(() => { $('signed-in-lobby').inert = false; });
+  startup.shell.ready();
 } else {
   let previewSeq = 0;
 
@@ -99,7 +96,8 @@ if (document.documentElement.dataset.signedIn) {
     }
   }
 
-  void syncInvitePreview();
+  startup.shell.wait('invite preview', syncInvitePreview());
+  startup.shell.ready({ waitMs: 1200 });
   window.addEventListener('popstate', () => {
     if (!appPromise) void syncInvitePreview();
   });

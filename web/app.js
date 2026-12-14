@@ -16,7 +16,7 @@ import {
 } from './plex.js';
 import { QUALITIES, SUPPORTS_WEBCODECS, createWatchPlayer } from './player.js';
 import { createRoomClient } from './room.js';
-import { takeDiscovery } from './boot.js';
+import { startup } from './startup.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PREFS_KEY = 'watchnight.playerPrefs';
@@ -301,6 +301,7 @@ function handlePopstate() {
 window.addEventListener('popstate', handlePopstate);
 
 const library = mountLibrary($('library-content'), {
+  startup,
   request: plexAdapter.request,
   artwork: plexAdapter.artwork,
   syncRoomLocation,
@@ -401,6 +402,7 @@ async function queueArtwork(url, signal) {
 }
 
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
+  startup,
   request: async (name, params = {}, opts = {}) => {
     const st = roomClient?.getState();
     if (!st) throw new Error('Not connected to room.');
@@ -832,7 +834,6 @@ function renderOutsideRoomPanels() {
 
 function renderRoomState(st) {
   if (!st) return;
-  delete document.body.dataset.enteringRoom;
   notifyRoomReady(st);
   seedQueueArtwork(st);
   renderTransport();
@@ -1362,21 +1363,18 @@ function updateAuthUI() {
 
 function applyLibraryCatalog() {
   if (!servers.length || !auth.user?.id) return;
-  const { signal } = discovery;
-  void library.setCatalog(auth.user.id).then(() => {
-    if (!signal.aborted && currentRoomId) library.setRoom(currentRoomId);
-  });
+  void library.setCatalog(auth.user.id);
+  library.setRoom(currentRoomId || undefined);
 }
 
-function initPlexServers() {
+function initPlexServers(pending) {
   if (!auth.token) return Promise.resolve();
   if (serversPromise) return serversPromise;
-  const pending = takeDiscovery(auth.token);
   if (pending) discovery = pending.controller;
   const { signal } = discovery;
   // The shared library initializes once per account. Give it the complete catalog.
-  const content = $('library-content');
-  content.setAttribute('aria-busy', 'true');
+  const opening = startup.beginMedia($('library-content'));
+  signal.addEventListener('abort', opening.cancel, { once: true });
   serversPromise = (pending?.promise || discoverServers(auth.token, signal)).then(list => {
     if (signal.aborted) return;
     servers = list;
@@ -1385,7 +1383,7 @@ function initPlexServers() {
   }).catch(err => {
     if (signal.aborted) return;
     serversPromise = null;
-    content.removeAttribute('aria-busy');
+    opening.cancel();
     if (currentRoomId) showRoomStatus(err.message);
     $('lobby-error').textContent = err.message;
     $('lobby-error').hidden = false;
@@ -1409,7 +1407,7 @@ function teardownRoom({ renderOutside = true } = {}) {
   roomClient?.close();
   roomClient = null;
   currentRoomId = null;
-  delete document.body.dataset.enteringRoom;
+  startup.cancel('queue');
   resetMedia();
   library.setRoom(undefined);
   document.body.classList.remove('theater');
@@ -1425,13 +1423,10 @@ function teardownRoom({ renderOutside = true } = {}) {
 }
 
 function enterRoom(roomId, { push = true } = {}) {
-  const entering = document.body.dataset.enteringRoom || 'true';
   teardownRoom({ renderOutside: false });
   currentRoomId = roomId;
-  document.body.dataset.enteringRoom = entering;
-  // An unresponsive socket should never keep the leave button or Media hidden.
-  const reveal = setTimeout(() => { delete document.body.dataset.enteringRoom; }, 1800);
-  roomWork.signal.addEventListener('abort', () => clearTimeout(reveal), { once: true });
+  const entry = startup.enterRoom();
+  roomWork.signal.addEventListener('abort', entry.cancel, { once: true });
   $('lobby-error').hidden = true;
   if (push && location.pathname !== `/r/${roomId}`) history.pushState(null, '', `/r/${roomId}`);
   document.body.classList.remove('outside-room');
@@ -1448,14 +1443,17 @@ function enterRoom(roomId, { push = true } = {}) {
     displayName: auth.user?.name || 'Viewer',
     watchPlayer,
     getSyncCorrectionMode: () => prefs.syncCorrection,
-    onState: renderRoomState,
+    onState: state => {
+      renderRoomState(state);
+      entry.rendered();
+    },
     onMediaChange: handleMediaChange,
     onAutoplayBlocked: blocked => {
       $('stage').classList.toggle('blocked', blocked);
       renderTransport();
     },
     onError: msg => {
-      delete document.body.dataset.enteringRoom;
+      entry.cancel();
       showRoomStatus(msg);
     },
     onExit: msg => {
@@ -1466,7 +1464,7 @@ function enterRoom(roomId, { push = true } = {}) {
     },
     onConnection: s => {
       if (s === 'disconnected') {
-        delete document.body.dataset.enteringRoom;
+        entry.cancel();
         showRoomStatus('Reconnecting…');
         $('room-reconnect').hidden = false;
       } else if (s === 'connected') {
@@ -1702,15 +1700,24 @@ document.addEventListener('keydown', e => {
 // Touch/focus helpers for controls
 uburoomControls.tabs?.($('section-tabs'), { onSelect: btn => applySectionTab(btn.dataset.section) });
 
-$('signed-in-lobby').inert = false;
-updateAuthUI();
-if (auth.token && auth.user) {
-  void initPlexServers();
+export function startWatch(pending) {
+  updateAuthUI();
+  if (pending.token !== auth.token || !auth.user) {
+    pending.controller.abort();
+    pending = undefined;
+  }
+  if (!auth.token || !auth.user) {
+    startup.cancel('media');
+    startup.cancelEntry();
+    document.body.classList.add('outside-room');
+    return;
+  }
   if (initialRoomId) enterRoom(initialRoomId, { push: false });
   else if (location.pathname.startsWith('/r/')) {
     $('lobby-error').textContent = 'Enter a valid room code or link.';
     $('lobby-error').hidden = false;
   }
+  void initPlexServers(pending);
 }
 
 export { enterRoom };

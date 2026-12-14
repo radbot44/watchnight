@@ -44,6 +44,12 @@ WatchNight pins `upstream/uburoom` as a Git submodule and reuses its portable mo
   - Direct-from-browser Plex authentication, server discovery, and title matching (`web/plex.js`, `web/player.js`, `web/app.js`, `web/room.js`)
   - Asset staging and verification (`scripts/stage-assets.mjs`)
 
+## Page startup
+
+`web/startup.js` owns the shared page coordinator for both the public entry point and the watch app. On a signed-in reload, `boot.js` starts Plex discovery alongside the app import and passes the pending read to `startWatch`. Media uses that same startup region through catalog rendering. The signed-out lobby only needs its invite preview. A room starts independently of Plex and publishes its first snapshot before the queue finishes loading.
+
+Use the [shared startup contract](upstream/uburoom/docs/development.md#first-paint-and-startup) for new panels. Keep provider calls and credentials in the browser.
+
 ## Updating the uburoom pin
 
 1. Advance the `upstream/uburoom` submodule to the target commit (ensure that commit is pushed to the `uburoom` remote before pushing any WatchNight commit that pins it, or fresh recursive clones will not be able to fetch it).

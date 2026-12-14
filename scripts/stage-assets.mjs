@@ -80,7 +80,7 @@ export function stageAssets() {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
 
-  for (const name of ['index.html', 'boot.js', 'app.js', 'plex.js', 'player.js', 'room.js', 'style.css', '_headers']) {
+  for (const name of ['index.html', 'boot.js', 'startup.js', 'app.js', 'plex.js', 'player.js', 'room.js', 'style.css', '_headers']) {
     copy(join(root, 'web', name), join(out, name));
   }
   // Only ship the first paint's icons in the public lobby. The watch app
@@ -115,6 +115,7 @@ export function stageAssets() {
     'watch-subtitles.js',
     'watch-sidebar.js',
     'watch-queue-ui.js',
+    'watch-startup.js',
     'watch-library.js',
     'watch-library-choices.js',
     'watch-library-details.js',
