@@ -355,6 +355,17 @@
     max-width: none;
     gap: var(--space-12);
   }
+  .wn-stage-lobby #lobby-room-symbol {
+    display: none;
+  }
+  .wn-signed-in-lobby .wn-lobby-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+  }
+  .wn-signed-in-lobby #lobby-room-symbol {
+    display: inline-flex;
+  }
   .wn-signed-in-lobby .wn-lobby-pitch {
     text-wrap: pretty;
   }

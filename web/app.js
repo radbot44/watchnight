@@ -118,6 +118,7 @@ setBtn($('fullscreen'), 'fullscreen');
 setBtn($('tracks-close'), 'close');
 $('media-symbol').replaceChildren(icon(document, 'clapperboard'));
 $('room-symbol').replaceChildren(icon(document, 'armchair-2'));
+$('lobby-room-symbol').replaceChildren(icon(document, 'armchair-2'));
 setBtn($('library-top'), 'arrow-bar-to-up', 'Back to top');
 setBtn($('room-copy'), 'copy');
 setBtn($('room-share'), 'share', 'Share');
@@ -1349,7 +1350,7 @@ function updateAuthUI() {
   $('library-content').hidden = !signedIn;
   $('lobby-heading').textContent = 'Watch Plex together';
   $('lobby-pitch').textContent = signedIn
-    ? 'Pick something from Media to start a room.'
+    ? 'Play something from Media to start a room.'
     : 'Pick a movie or show, drop a link in chat, and watch in sync.';
   if (!currentRoomId) {
     applySectionTab(activeSection);
