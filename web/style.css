@@ -18,9 +18,8 @@
 }
 
 @layer components {
-  /* Prevent login button & signed-out panel header flash before ES module executes */
-  html[data-signed-in='true'] #plex-signin-btn,
-  html[data-signed-in='true'] #queue-signed-out-header {
+  /* Prevent the login button from flashing before the app restores an account. */
+  html[data-signed-in='true'] #plex-signin-btn {
     display: none;
   }
   html:not([data-signed-in='true']) #create-room-btn,
@@ -272,27 +271,6 @@
     font-size: var(--font-size-14);
     line-height: 1.45;
   }
-  #room-column,
-  #library-panel {
-    transition: opacity 0.2s ease;
-  }
-  html:not([data-signed-in='true']) :is(
-    #library-content,
-    #library-header-right,
-    #library-header-left > :not(#library-heading),
-    #options-content,
-    #room-people-open,
-    .room-header-actions,
-    #queue-content,
-    #section-tabs
-  ) {
-    display: none !important;
-  }
-  html:not([data-signed-in='true']) :is(#room-column, #library-panel) {
-    opacity: 0.48;
-    pointer-events: none;
-    user-select: none;
-  }
 
   span.room-viewer-count {
     cursor: default;
@@ -332,17 +310,40 @@
 }
 
 @layer layout {
-  html:not([data-signed-in='true']) :is(#options-panel, #queue-panel, #library-panel) {
-    padding: var(--space-14) var(--space-20);
-    min-height: 0;
+  /* The public lobby is not a room. Use the existing state flags on first paint
+     and let the normal room layout take over once a session starts. */
+  html:not([data-signed-in='true']) body.outside-room #app {
+    grid-template-columns: minmax(0, 1fr);
   }
-  html:not([data-signed-in='true']) :is(
-    #options-panel > .watch-panel-header,
-    #queue-signed-out-header,
-    #library-panel > .library-header
-  ) {
+  html:not([data-signed-in='true']) body.outside-room #viewing-section {
+    width: min(100%, 560px);
+    margin-inline: auto;
+  }
+  html:not([data-signed-in='true']) body.outside-room :is(#room-column, #library-panel) {
+    display: none;
+  }
+  html:not([data-signed-in='true']) body.outside-room #section-tabs {
+    display: none;
+  }
+  html:not([data-signed-in='true']) body.outside-room #stage {
     min-height: 0;
-    padding: 0;
+    border-radius: var(--radius-16);
+  }
+  html:not([data-signed-in='true']) body.outside-room #stage-lobby {
+    padding-block: clamp(var(--space-24), 4vw, var(--space-40));
+  }
+  html:not([data-signed-in='true']) body.outside-room :is(.wn-lobby-heading, .wn-lobby-pitch, .wn-error-line) {
+    text-align: center;
+    text-wrap: balance;
+  }
+  html:not([data-signed-in='true']) body.outside-room .wn-lobby-actions {
+    justify-content: center;
+  }
+  html:not([data-signed-in='true']) body.outside-room .wn-signin-btn {
+    min-height: 44px;
+  }
+  html:not([data-signed-in='true']) body.outside-room .wn-lobby-heading {
+    font-size: clamp(var(--font-size-24), 4vw, 2rem);
   }
   #section-tab-media[hidden] {
     display: none;
@@ -367,9 +368,6 @@
     .account-actions a.wn-github-link {
       width: var(--watch-control-height);
       padding: 0;
-    }
-    html:not([data-signed-in='true']) :is(#room-column, #library-panel) {
-      display: none;
     }
     body.outside-room:not(.immersive) .stage:not(:fullscreen) {
       min-height: 0;
