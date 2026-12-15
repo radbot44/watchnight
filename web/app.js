@@ -2546,11 +2546,14 @@ $('movie-file').onchange = () => {
   }
 };
 
+let fileDialogMode = 'create';
 function updateFileShareHint() {
-  const on = $('file-share-toggle').checked;
+  const on = !$('file-share-row').hidden && $('file-share-toggle').checked;
   $('file-share-hint').textContent = on
-    ? 'People in this room can download and share pieces of this file with each other.'
+    ? 'People in this room can download and share pieces of this file with each other. Direct connections can reveal your IP address.'
     : 'Stays on this device. Others will need their own copy.';
+  if (fileDialogMode === 'create') $('file-submit').textContent = on ? 'Create & share' : 'Create room';
+  else if (fileDialogMode === 'add') $('file-submit').textContent = on ? 'Add & share' : 'Add file';
 }
 $('file-share-toggle').onchange = () => {
   setSessionSharePref($('file-share-toggle').checked);
@@ -2628,13 +2631,13 @@ export function openFileDialog({ code = '', media = null, inRoom = false, preset
   $('movie-file').required = !code;
   $('movie-label').hidden = Boolean(code || media);
   $('file-selected-summary').hidden = true;
+  fileDialogMode = inRoom ? (media ? 'copy' : 'add') : code ? 'join' : 'create';
   $('file-share-row').hidden = !canShareInDialog;
   $('file-copy-hint').hidden = canShareInDialog || Boolean(code && !media);
-  if (canShareInDialog) {
-    $('file-share-toggle').checked = sessionSharePref;
-    updateFileShareHint();
-  }
-  $('file-submit').textContent = inRoom ? (media ? 'Use this copy' : 'Add file') : code ? 'Join room' : 'Create room';
+  if (canShareInDialog) $('file-share-toggle').checked = sessionSharePref;
+  if (fileDialogMode === 'copy') $('file-submit').textContent = 'Use this copy';
+  else if (fileDialogMode === 'join') $('file-submit').textContent = 'Join room';
+  else updateFileShareHint();
   $('file-error').hidden = true;
   const controller = new AbortController();
   dialog.onclose = () => {

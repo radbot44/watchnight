@@ -4,7 +4,7 @@ WatchNight is a lightweight Cloudflare Workers companion to [uburoom](https://gi
 
 ## Watch a file together
 
-1. Choose **Watch a file together** and select a video. Keep the suggested guest name, shuffle it, or type your own. Guest names appear in italics in the viewer list. Check the shared title and the **Share with room** toggle (on by default, remembered for the current session), then choose **Create room**.
+1. Choose **Watch a file together** and select a video. Keep the suggested guest name, shuffle it, or type your own. Guest names appear in italics in the viewer list. Check the shared title and the **Share with room** toggle (on by default, remembered for the current session), then choose **Create & share** (or **Create room** when sharing is off).
 2. Open **Invite** in the Room card to copy the link or share it. Friends opening a shared invite enter their name (or keep the generated name) and choose **Join & watch** to join, connect directly, and begin buffering in one step—or choose **Use my own copy** to play a local file instead.
 3. Press Play when everyone is ready. By default anyone in the room can play, pause, or seek (the room leader can change **Everyone can control** from the Room `⋯` menu).
 
