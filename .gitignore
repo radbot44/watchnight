@@ -140,3 +140,4 @@ dist
 dist/
 .wrangler/
 .dev.vars
+tests/browser/.failures/

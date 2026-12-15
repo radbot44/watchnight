@@ -52,6 +52,7 @@ let worker, base;
 before(async () => {
   worker = await unstable_dev('src/worker.mjs', {
     local: true, persist: false, port: 0, inspectorPort: 0, envFiles: [], logLevel: 'error',
+    vars: { DIRECT_STUN_URLS: '' },
     experimental: { watch: false, disableDevRegistry: true, disableExperimentalWarning: true },
   });
   base = 'http://127.0.0.1:' + worker.port;
@@ -118,6 +119,262 @@ async function join(
     },
   };
 }
+
+test('direct sharing survives EOF and replay but can be stopped on the end screen', async t => {
+  const host = await join(t, await createRoom());
+  const item = { file: { title: 'Clip', durationMs: 2000 } };
+  const { fileId } = await host.command('queue.add', { item });
+  assert.ok((await host.command('file.share')).ok);
+  const share = host.state.direct;
+  async function finish() {
+    const { mediaVersion, readinessVersion } = host.state;
+    const started = host.receive(m => m.type === 'state' && m.state?.paused === false);
+    host.send({ type: 'ready', mediaVersion, readinessVersion, ready: true });
+    if (mediaVersion === original.mediaVersion) assert.ok((await host.command('media.toggle')).ok);
+    await started;
+    const ended = host.receive(m => m.type === 'state' && m.ending?.completed);
+    host.send({ type: 'ended', mediaVersion });
+    assert.equal((await ended).ending.completed.fileId, fileId);
+    assert.deepEqual(host.state.direct, share);
+  }
+  async function replay() {
+    const entryId = host.state.ending.completed.id;
+    assert.ok((await host.command('queue.history.replay', { entryId })).ok);
+    assert.equal(host.state.media.fileId, fileId);
+  }
+  const original = host.state;
+  await finish();
+  assert.equal((await host.command('file.stop', { shareId: share.id }, original)).status, 409);
+  await replay();
+  assert.deepEqual(host.state.direct, share);
+  await finish();
+  assert.ok((await host.command('file.stop', { shareId: share.id })).ok);
+  assert.equal((await host.command('file.share')).status, 409);
+  await replay();
+  assert.equal(host.state.direct, null);
+});
+
+test('direct signaling targets one live room socket and expires on replacement, stop and advance', async t => {
+  const id = await createRoom();
+  const owner = await join(t, id);
+  assert.equal((await owner.command('file.share')).status, 409);
+  const item = { file: { title: 'Short', durationMs: 60000 } };
+  assert.ok((await owner.command('queue.add', { item })).ok);
+  assert.ok((await owner.command('queue.add', { item })).ok);
+  assert.ok((await owner.command('file.share')).ok);
+  const guest = await join(t, id);
+  const observer = await join(t, id);
+  const outside = await join(t, await createRoom());
+  const unrelated = [];
+  for (const peer of [observer, outside]) {
+    peer.ws.addEventListener('message', e => {
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'file.signal') unrelated.push(msg);
+    });
+  }
+  const share = guest.state.direct;
+  assert.equal(share.source, owner.state.you.peerId);
+  const sdp = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 1 device.local 5000 typ host\r\n';
+  const offer = { to: share.source, shareId: share.id, pair: crypto.randomUUID(), kind: 'offer', sdp };
+  const received = owner.receive(m => m.type === 'file.signal');
+  assert.ok((await guest.command('file.signal', { ...offer, from: 'forged', bytes: 'private' })).ok);
+  const signal = await received;
+  assert.equal(signal.from, guest.state.you.peerId);
+  assert.equal(signal.bytes, undefined);
+  assert.equal(signal.sdp, sdp);
+  const answer = { ...offer, kind: 'answer', to: signal.from };
+  const accepted = guest.receive(m => m.type === 'file.signal');
+  assert.ok((await owner.command('file.signal', answer)).ok);
+  assert.equal((await accepted).from, share.source);
+  for (const invalid of [{ to: outside.state.you.peerId }, { to: observer.state.you.peerId },
+    { kind: 'answer' }, { sdp: sdp.replace('host', 'relay') }, { shareId: crypto.randomUUID() }]) {
+    assert.equal((await guest.command('file.signal', { ...offer, ...invalid })).status, 409);
+  }
+  assert.equal((await owner.command('file.signal', { ...answer, to: outside.state.you.peerId })).status, 409);
+  assert.equal((await guest.command('file.stop', { shareId: share.id })).status, 403);
+  const replacement = await join(t, id, guest.identity);
+  assert.notEqual(replacement.state.you.peerId, signal.from);
+  assert.equal((await owner.command('file.signal', answer)).status, 409);
+  assert.ok((await owner.command('file.stop', { shareId: share.id })).ok);
+  assert.equal(owner.state.direct, null);
+  assert.ok((await owner.command('file.share')).ok);
+  assert.notEqual(owner.state.direct.id, share.id);
+  assert.equal((await replacement.command('file.signal', offer)).status, 409);
+  assert.ok((await owner.command('media.next')).ok);
+  assert.equal(owner.state.direct, null);
+  assert.deepEqual(unrelated, []);
+});
+
+test('direct file permission follows room policy and is never restored from a previous socket', async t => {
+  const id = await createRoom();
+  const owner = await join(t, id);
+  assert.ok((await owner.command('queue.add', { item: { file: { title: 'Film', durationMs: 30000 } } })).ok);
+  const peer = await join(t, id);
+  assert.ok((await peer.command('file.share')).ok);
+  const revoked = peer.receive(m => m.type === 'state' && !m.allHosts && !m.direct);
+  assert.ok((await owner.command('room.allHosts', { enabled: false })).ok);
+  await revoked;
+  assert.equal((await peer.command('file.share')).status, 403);
+  assert.ok((await owner.command('file.share')).ok);
+  const gone = peer.receive(m => m.type === 'state' && !m.direct);
+  await owner.leave();
+  await gone;
+  const restored = await join(t, id, owner.identity);
+  assert.equal(restored.state.direct, null);
+});
+
+test('multi-file sharing supports atomic share on add, queued shares, preview metadata, explicit revoke vs disconnect, and queue pruning', async t => {
+  const id = await createRoom();
+  const host = await join(t, id, undefined, base, 'Imgaaq');
+  const guest = await join(t, id, undefined, base, 'Zaitve');
+
+  // 1. Atomic share on initial queue.add includes size & sharer in state and /preview.
+  const first = await host.command('queue.add', {
+    item: { file: { title: 'The High Sign', durationMs: 1230000, share: true, size: 184000000 } },
+  });
+  assert.ok(first.ok);
+  assert.ok(first.fileId);
+  assert.ok(first.shareId);
+  assert.equal(host.state.direct.id, first.shareId);
+  assert.equal(host.state.direct.size, 184000000);
+  assert.equal(host.state.direct.sourceName, 'Imgaaq');
+
+  const preview = await (await fetch(base + '/api/rooms/' + id)).json();
+  assert.deepEqual(preview.file, {
+    fileId: first.fileId,
+    duration: 1230,
+    shared: { size: 184000000, by: 'Imgaaq' },
+  });
+
+  // 2. Add a second queued file with share=true and a third with share=false.
+  const second = await host.command('queue.add', {
+    item: { file: { title: 'Episode 2', durationMs: 600000, share: true, size: 95000000 } },
+  });
+  assert.ok(second.ok && second.shareId);
+  const third = await host.command('queue.add', {
+    item: { file: { title: 'Private Cut', durationMs: 500000 } },
+  });
+  assert.ok(third.ok && !third.shareId);
+
+  const shares = host.state.directShares;
+  assert.equal(shares.length, 2);
+  assert.ok(shares.some(s => s.fileId === first.fileId && s.id === first.shareId));
+  assert.ok(shares.some(s => s.fileId === second.fileId && s.id === second.shareId));
+
+  // 3. Explicit file.stop on queued second file broadcasts file.revoked and removes only that share.
+  const revokedEvt = guest.receive(m => m.type === 'file.revoked' && m.fileId === second.fileId);
+  assert.ok((await host.command('file.stop', { shareId: second.shareId })).ok);
+  const revoked = await revokedEvt;
+  assert.equal(revoked.shareId, second.shareId);
+  assert.equal(host.state.direct.id, first.shareId);
+  assert.equal(host.state.directShares.length, 1);
+
+  // 4. Re-sharing queued second file works via file.share({ fileId, size }), and queue.clear prunes it.
+  const reshared = await host.command('file.share', { fileId: second.fileId, size: 95000000 });
+  assert.ok(reshared.ok && reshared.shareId);
+  assert.equal(host.state.directShares.length, 2);
+  assert.ok((await host.command('queue.clear')).ok);
+  assert.equal(host.state.directShares.length, 1);
+  assert.equal(host.state.direct.id, first.shareId);
+
+  // 5. Sender disconnect drops share from state WITHOUT emitting file.revoked.
+  let gotRevokedOnLeave = false;
+  guest.ws.addEventListener('message', e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'file.revoked') gotRevokedOnLeave = true;
+  });
+  const gone = guest.receive(m => m.type === 'state' && !m.direct);
+  await host.leave();
+  await gone;
+  assert.equal(gotRevokedOnLeave, false);
+});
+
+test('guest styling follows the viewer across snapshots independently of name and role', async t => {
+  const id = await createRoom();
+  const identity = { viewerId: crypto.randomUUID(), viewerSecret: crypto.randomUUID(), guest: true };
+  const guest = await join(t, id, identity, base, 'Robin');
+  assert.equal(guest.state.you.isCreator, true);
+  const other = await join(t, id, undefined, base, 'Robin');
+  const checkRoster = state => {
+    assert.equal(state.viewers.find(v => v.viewerId === identity.viewerId).guest, true);
+    assert.equal(state.viewers.find(v => v.viewerId === other.identity.viewerId).guest, false);
+  };
+  checkRoster(other.state);
+  assert.ok((await guest.command('room.allHosts', { enabled: false })).ok);
+  checkRoster(guest.state);
+  const restored = await join(t, id, identity, base, 'Robin');
+  checkRoster(restored.state);
+});
+
+test('a file title starts paused, shares only display metadata and allows guest controls', async t => {
+  const id = await createRoom();
+  const host = await join(t, id);
+  const file = { title: 'The High Sign', durationMs: 1230843, path: 'private.mkv', token: 'secret' };
+  const start = await host.command('queue.playNow', { item: { file } });
+  assert.ok(start.ok);
+  const { media, mediaVersion, readinessVersion } = host.state;
+  assert.deepEqual(media, {
+    id: media.id, fileId: media.id, title: file.title, addedBy: 'Guest',
+    durationMs: file.durationMs, duration: 1230.843,
+  });
+  assert.ok(media.fileId);
+  const preview = await (await fetch(base + '/api/rooms/' + id)).json();
+  assert.deepEqual(preview.file, { fileId: media.fileId, duration: media.duration });
+  assert.equal(preview.title, file.title);
+  host.send({ type: 'ready', mediaVersion, readinessVersion, ready: true });
+  const friend = await join(t, id);
+  assert.equal(friend.state.state.paused, true);
+  assert.equal(friend.state.waitingForReady, false);
+  assert.equal(friend.state.media.fileId, media.fileId);
+  friend.send({ type: 'stream', mediaVersion, available: false });
+  assert.ok((await host.command('media.toggle')).ok);
+  assert.equal(host.state.state.paused, false);
+  friend.send({ type: 'stream', mediaVersion, available: true });
+  assert.ok((await friend.command('media.seek.absolute', { seconds: 90 })).ok);
+  assert.equal(Math.round(friend.state.state.position), 90);
+  assert.equal(friend.state.queueSummary.queueLength, 0);
+});
+
+test('file queue keeps distinct copies through reorder, advance and replay', async t => {
+  const id = await createRoom();
+  const host = await join(t, id);
+  const file = { title: 'Episode', durationMs: 120000, path: 'private.mkv', bytes: [1, 2] };
+  const add = () => host.command('queue.add', { item: { file } });
+  const first = await add();
+  assert.equal(host.state.media.fileId, first.fileId);
+  const version = host.state.mediaVersion;
+  const second = await add();
+  const third = await add();
+  assert.equal(host.state.mediaVersion, version);
+  assert.equal(new Set([first.fileId, second.fileId, third.fileId]).size, 3);
+  const viewer = await join(t, id);
+  const page = await viewer.command('queue.list');
+  assert.deepEqual(page.items.map(entry => entry.fileId), [second.fileId, third.fileId]);
+  assert.ok(page.items.every(entry => !entry.path && !entry.bytes && !entry.ratingKey));
+  assert.ok((await host.command('queue.move', {
+    entryId: page.items[1].id, targetRank: 0, expectedRevision: page.queueRevision,
+  })).ok);
+  assert.equal(host.state.queueSummary.next.fileId, third.fileId);
+  assert.ok((await host.command('media.next')).ok);
+  assert.equal(host.state.media.fileId, third.fileId);
+  assert.equal(host.state.queueSummary.next.fileId, second.fileId);
+  const history = await host.command('queue.history.list');
+  assert.ok((await host.command('queue.history.replay', { entryId: history.items[0].id })).ok);
+  assert.equal(host.state.media.fileId, first.fileId);
+  assert.notEqual(host.state.media.id, first.fileId);
+});
+
+test('invalid file titles and file additions to Plex playback are refused', async t => {
+  const host = await join(t, await createRoom());
+  const file = { title: 'Film', durationMs: 10000 };
+  for (const invalid of [{ title: '' }, { durationMs: null }, { durationMs: 999 }, { durationMs: 86400001 }]) {
+    assert.equal((await host.command('queue.playNow', { item: { file: { ...file, ...invalid } } })).status, 400);
+  }
+  assert.ok((await host.command('queue.playNow', { item: item(1) })).ok);
+  assert.equal((await host.command('queue.add', { item: { file } })).status, 400);
+  assert.equal((await host.command('queue.playNow', { item: { file } })).status, 400);
+  assert.equal(host.state.media.ratingKey, '1');
+});
 
 test('two viewers advancing the same title only advance once', async t => {
   const id = await createRoom();
@@ -917,4 +1174,947 @@ test('WN-01 & WN-10: boot.js opens popup synchronously before async import and a
   assert.match(appSrc, /stageEl\.addEventListener\('dblclick'/);
   assert.match(appSrc, /stageEl\.classList\.add\('mouse-idle'\)/);
   assert.match(appSrc, /win\.document\.addEventListener\('keydown',\s*handleStageKeydown\)/);
+});
+
+test('direct.js: stop sharing resists failed stop/stale snapshots, clearFileCache does not re-download, and disconnectFile stays per-file', async t => {
+  const { mountDirect } = await import('../dist/public/direct.js');
+  const { createDirectPeer, fileContentTag } = await import('../dist/public/shared/direct-file.mjs');
+
+  const validSdp =
+    'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 1 device.local 5000 typ host\r\n';
+
+  function createLoopbackRtc() {
+    let pendingOfferer = null;
+    class FakeDataChannel {
+      constructor(owner) {
+        this.owner = owner;
+        this.readyState = 'connecting';
+        this.bufferedAmount = 0;
+        this.bufferedAmountLowThreshold = 0;
+        this.binaryType = 'arraybuffer';
+        this.onopen = null;
+        this.onmessage = null;
+        this.onclose = null;
+        this.onerror = null;
+        this.onbufferedamountlow = null;
+      }
+      send(data) {
+        if (this.readyState !== 'open') throw new Error('Channel not open');
+        const payload =
+          data instanceof Uint8Array
+            ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+            : data instanceof ArrayBuffer
+              ? data.slice(0)
+              : data;
+        const remote = this.owner.remote?.channel;
+        queueMicrotask(() => {
+          if (remote && remote.readyState === 'open') remote.onmessage?.({ data: payload });
+        });
+      }
+      close() {
+        if (this.readyState === 'closed') return;
+        this.readyState = 'closed';
+        const remote = this.owner.remote?.channel;
+        queueMicrotask(() => {
+          if (remote && remote.readyState !== 'closed') {
+            remote.readyState = 'closed';
+            remote.onclose?.();
+          }
+        });
+      }
+    }
+    class FakePeerConnection {
+      constructor() {
+        this.connectionState = 'new';
+        this.iceConnectionState = 'new';
+        this.iceGatheringState = 'complete';
+        this.localDescription = null;
+        this.remoteDescription = null;
+        this.channel = null;
+        this.remote = null;
+      }
+      createDataChannel() {
+        this.channel = new FakeDataChannel(this);
+        return this.channel;
+      }
+      async createOffer() {
+        pendingOfferer = this;
+        return { type: 'offer', sdp: validSdp };
+      }
+      async createAnswer() {
+        if (pendingOfferer && pendingOfferer !== this) {
+          this.remote = pendingOfferer;
+          pendingOfferer.remote = this;
+          pendingOfferer = null;
+        }
+        return { type: 'answer', sdp: validSdp };
+      }
+      async setLocalDescription(desc) {
+        this.localDescription = desc;
+      }
+      async setRemoteDescription(desc) {
+        this.remoteDescription = desc;
+        if (desc.type === 'answer' && this.remote) {
+          queueMicrotask(() => {
+            for (const ep of [this, this.remote]) {
+              ep.connectionState = 'connected';
+              ep.iceConnectionState = 'connected';
+              ep.channel.readyState = 'open';
+              ep.channel.onopen?.();
+            }
+          });
+        }
+      }
+      close() {
+        this.connectionState = 'closed';
+        this.channel?.close();
+      }
+    }
+    return FakePeerConnection;
+  }
+
+  const origRtc = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = createLoopbackRtc();
+  t.after(() => {
+    if (origRtc === undefined) delete globalThis.RTCPeerConnection;
+    else globalThis.RTCPeerConnection = origRtc;
+  });
+
+  // --- 1. Sender stopSharingFile cannot be undone by failed stop, stale room snapshot, or in-flight file.share ---
+  {
+    const file1 = new File([new Uint8Array(64 * 1024).fill(7)], 'movie1.mp4', { type: 'video/mp4' });
+    const commands = [];
+    let failStopCount = 1;
+    let resolvePendingShare = null;
+    let currentState = {
+      roomId: 'room-stop',
+      revision: 1,
+      mediaVersion: 'v1',
+      media: { fileId: 'f1', title: 'Movie 1', duration: 60 },
+      directShares: [{ id: 's1', fileId: 'f1', source: 'peer-host', sourceName: 'Host', size: file1.size }],
+      you: { peerId: 'peer-host', canChooseMedia: true },
+      viewers: [
+        { peerId: 'peer-host', name: 'Host' },
+        { peerId: 'peer-guest', name: 'Guest' },
+      ],
+    };
+    const localCopies = new Map([['f1', { file: file1, fileId: 'f1' }]]);
+    const direct = mountDirect({
+      client: () => ({
+        getState: () => currentState,
+        requestCommand: async (action, args) => {
+          commands.push({ action, args });
+          if (action === 'file.stop') {
+            if (failStopCount > 0) {
+              failStopCount--;
+              throw new Error('transient stop failure');
+            }
+            return { ok: true };
+          }
+          if (action === 'file.share') {
+            return await new Promise(resolve => {
+              resolvePendingShare = () => resolve({ ok: true, shareId: 's-late' });
+            });
+          }
+          return { ok: true };
+        },
+      }),
+      player: { getLocalFile: () => file1 },
+      supported: true,
+      getRoomId: () => 'room-stop',
+      getLocalCopy: id => localCopies.get(id),
+    });
+    t.after(() => direct.stop('', false, { clearCache: true }));
+
+    await direct.registerConsentedFile('f1', file1, { shareId: 's1' });
+    direct.update(currentState);
+    assert.equal(direct.getFileTransferInfo('f1')?.role, 'sender');
+
+    // First stop fails transiently, and server state still contains s1.
+    await direct.stopSharingFile('f1');
+    assert.equal(direct.getFileTransferInfo('f1'), null, 'Stopped share must not report role=sender even if stop failed');
+
+    // A stale room snapshot still listing s1 must NOT reactivate sharing, and should retry file.stop.
+    currentState = { ...currentState, revision: 2 };
+    direct.update(currentState);
+    assert.equal(direct.getFileTransferInfo('f1'), null, 'Stale room snapshot must not reactivate stopped share');
+
+    // Any incoming offer for the stopped share must be rejected with kind=close (never answered).
+    direct.receive({
+      type: 'file.signal',
+      from: 'peer-guest',
+      shareId: 's1',
+      pair: crypto.randomUUID(),
+      kind: 'offer',
+      sdp: validSdp,
+    });
+    const signalForGuest = commands.filter(c => c.action === 'file.signal' && c.args.to === 'peer-guest');
+    assert.equal(signalForGuest.length, 1);
+    assert.equal(signalForGuest[0].args.kind, 'close');
+
+    // Wait for background retry of file.stop to settle.
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(commands.filter(c => c.action === 'file.stop' && c.args.shareId === 's1').length, 2);
+
+    // Stop racing against an in-flight shareFile() must also stay stopped and issue file.stop for the newly created shareId.
+    currentState = { ...currentState, revision: 3, directShares: [] };
+    direct.update(currentState);
+    const sharePromise = direct.shareFile('f1', file1);
+    while (!resolvePendingShare) await new Promise(r => setTimeout(r, 5));
+    await direct.stopSharingFile('f1');
+    resolvePendingShare();
+    const sharedResult = await sharePromise;
+    assert.equal(sharedResult, false);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(direct.getFileTransferInfo('f1'), null);
+    assert.ok(commands.some(c => c.action === 'file.stop' && c.args.shareId === 's-late'));
+  }
+
+  // --- 2 & 4. Receiver clearFileCache does not re-download, and disconnectFile stays scoped to one file ---
+  {
+    const blob1 = new File([new Uint8Array(64 * 1024).fill(11)], 'ep1.mp4', { type: 'video/mp4' });
+    const blob2 = new File([new Uint8Array(64 * 1024).fill(22)], 'ep2.mp4', { type: 'video/mp4' });
+    const blob3 = new File([new Uint8Array(64 * 1024).fill(33)], 'ep3.mp4', { type: 'video/mp4' });
+    const [tag1, tag2, tag3] = await Promise.all([
+      fileContentTag(blob1, 'room-rx'),
+      fileContentTag(blob2, 'room-rx'),
+      fileContentTag(blob3, 'room-rx'),
+    ]);
+    const senderShares = new Map([
+      ['sh-1', { file: blob1, size: blob1.size, contentTag: tag1 }],
+      ['sh-2', { file: blob2, size: blob2.size, contentTag: tag2 }],
+      ['sh-3', { file: blob3, size: blob3.size, contentTag: tag3 }],
+    ]);
+
+    let senderPeer = null;
+    let activeReader = null;
+    let lostCount = 0;
+    let signalOffers = 0;
+    let currentState = {
+      roomId: 'room-rx',
+      revision: 1,
+      mediaVersion: 'm1',
+      media: { fileId: 'f1', title: 'Ep 1', duration: 60 },
+      directShares: [
+        { id: 'sh-1', fileId: 'f1', source: 'peer-host', sourceName: 'Host', size: blob1.size },
+        { id: 'sh-2', fileId: 'f2', source: 'peer-host', sourceName: 'Host', size: blob2.size },
+      ],
+      you: { peerId: 'peer-guest', canChooseMedia: false },
+      viewers: [
+        { peerId: 'peer-host', name: 'Host' },
+        { peerId: 'peer-guest', name: 'Guest' },
+      ],
+    };
+
+    const direct = mountDirect({
+      client: () => ({
+        getState: () => currentState,
+        requestCommand: async (action, args) => {
+          if (action === 'file.signal' && args.kind === 'offer') {
+            signalOffers++;
+            senderPeer?.close();
+            senderPeer = createDirectPeer({
+              role: 'sender',
+              shares: senderShares,
+              signal: sdp =>
+                direct.receive({
+                  type: 'file.signal',
+                  from: 'peer-host',
+                  shareId: args.shareId,
+                  pair: args.pair,
+                  kind: 'answer',
+                  sdp,
+                }),
+              onFailure: () => {},
+            });
+            void senderPeer.accept(args.sdp);
+          }
+          if (action === 'file.signal' && args.kind === 'close') {
+            senderPeer?.close();
+            senderPeer = null;
+          }
+          return { ok: true };
+        },
+      }),
+      player: {
+        getLocalFile: () => (activeReader ? { reader: activeReader } : null),
+        unlockAudio() {},
+      },
+      supported: true,
+      getRoomId: () => 'room-rx',
+      getLocalCopy: () => null,
+      onPlayDirect: reader => {
+        activeReader = reader;
+      },
+      onLostDirect: () => {
+        activeReader = null;
+        lostCount++;
+      },
+    });
+    t.after(() => {
+      senderPeer?.close();
+      direct.stop('', false, { clearCache: true });
+    });
+
+    direct.setReceiveConsent(true, { connectNow: false });
+    direct.update(currentState);
+    direct.syncQueue(currentState, [{ fileId: 'f2', title: 'Ep 2' }], []);
+
+    // Wait for both f1 and preloaded f2 to finish downloading.
+    for (let i = 0; i < 80; i++) {
+      if (direct.getFileTransferInfo('f1')?.complete && direct.getFileTransferInfo('f2')?.complete) break;
+      await new Promise(r => setTimeout(r, 15));
+    }
+    assert.equal(direct.getFileTransferInfo('f1')?.complete, true);
+    assert.equal(direct.getFileTransferInfo('f2')?.complete, true);
+
+    // Clear cached copy of f1: must stop f1 playback, NOT re-download on subsequent room updates,
+    // keep f2 complete, and keep room-level receiveConsent=true.
+    const offersBeforeClear = signalOffers;
+    await direct.clearFileCache('f1');
+    assert.equal(lostCount, 1);
+    assert.equal(direct.hasReceiveConsent(), true, 'Clearing one cached file must preserve session consent');
+    assert.equal(direct.getFileTransferInfo('f1')?.role, 'offered');
+    assert.equal(direct.getFileTransferInfo('f2')?.complete, true, 'Clearing f1 must leave completed f2 intact');
+
+    // Subsequent room updates must NOT re-register or re-download f1.
+    currentState = { ...currentState, revision: 2 };
+    direct.update(currentState);
+    currentState = { ...currentState, revision: 3 };
+    direct.update(currentState);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(direct.getFileTransferInfo('f1')?.role, 'offered', 'Cleared file must stay offered after room updates');
+    assert.equal(signalOffers, offersBeforeClear, 'Cleared file must not trigger a new connection');
+
+    // Disconnecting f2 also stays scoped to f2 without turning off receiveConsent for subsequent movie f3.
+    direct.disconnectFile('f2');
+    assert.equal(direct.hasReceiveConsent(), true, 'Disconnecting one file must not disable room-wide receiveConsent');
+    assert.equal(direct.getFileTransferInfo('f2')?.role, 'offered');
+
+    // A newly shared subsequent movie f3 MUST still be received automatically while f1 & f2 stay opted out!
+    currentState = {
+      ...currentState,
+      revision: 4,
+      mediaVersion: 'm3',
+      media: { fileId: 'f3', title: 'Ep 3', duration: 60 },
+      directShares: [
+        ...currentState.directShares,
+        { id: 'sh-3', fileId: 'f3', source: 'peer-host', sourceName: 'Host', size: blob3.size },
+      ],
+    };
+    direct.update(currentState);
+    for (let i = 0; i < 80; i++) {
+      if (direct.getFileTransferInfo('f3')?.complete) break;
+      await new Promise(r => setTimeout(r, 15));
+    }
+    assert.equal(direct.getFileTransferInfo('f3')?.complete, true, 'Subsequent movie f3 downloads automatically');
+    assert.equal(direct.getFileTransferInfo('f1')?.role, 'offered', 'Previously cleared f1 stays opted out');
+    assert.equal(direct.getFileTransferInfo('f2')?.role, 'offered', 'Previously disconnected f2 stays opted out');
+
+    // Explicitly choosing Watch from sender on queued f2 re-enables preloading f2 cleanly.
+    direct.watchFromSender('f2');
+    for (let i = 0; i < 80; i++) {
+      if (direct.getFileTransferInfo('f2')?.complete) break;
+      await new Promise(r => setTimeout(r, 15));
+    }
+    assert.equal(direct.getFileTransferInfo('f2')?.complete, true);
+
+    // Switching active media back to previously cleared f1 still respects the opt-out until Watch from sender is clicked.
+    currentState = {
+      ...currentState,
+      revision: 5,
+      mediaVersion: 'm4',
+      media: { fileId: 'f1', title: 'Ep 1', duration: 60 },
+    };
+    activeReader = null;
+    direct.update(currentState);
+    assert.equal(direct.getFileTransferInfo('f1')?.role, 'offered');
+    direct.watchFromSender('f1');
+    for (let i = 0; i < 80; i++) {
+      if (direct.getFileTransferInfo('f1')?.complete) break;
+      await new Promise(r => setTimeout(r, 15));
+    }
+    assert.equal(direct.getFileTransferInfo('f1')?.complete, true);
+    assert.ok(activeReader, 'Watch from sender on active f1 starts playback');
+  }
+});
+
+test('Phase 1.1 & 1.5: direct.js guards terminal failures against room/queue updates, applies bounded transient backoff, isolates peers, and exposes sanitized diagnostics', async t => {
+  const { mountDirect } = await import('../dist/public/direct.js');
+  const { createDirectPeer, fileContentTag } = await import('../dist/public/shared/direct-file.mjs');
+
+  const validHostSdp =
+    'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 1 device.local 5000 typ host\r\n';
+  const emptySdp = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+
+  // Controllable fake RTCPeerConnection factory supporting:
+  // - immediate ICE gather failure (no candidates -> terminal no-direct-path)
+  // - normal open + simulated post-open transient drop
+  // - getStats() returning private IPs that must be redacted from diagnostics
+  let modeByCall = () => 'normal';
+  const createdPcs = [];
+  let pendingOfferer = null;
+
+  class ControllableDataChannel {
+    constructor(owner) {
+      this.owner = owner;
+      this.readyState = 'connecting';
+      this.bufferedAmount = 0;
+      this.bufferedAmountLowThreshold = 0;
+      this.binaryType = 'arraybuffer';
+      this.onopen = null;
+      this.onmessage = null;
+      this.onclose = null;
+      this.onerror = null;
+      this.onbufferedamountlow = null;
+    }
+    send(data) {
+      if (this.readyState !== 'open') throw new Error('Channel not open');
+      const payload =
+        data instanceof Uint8Array
+          ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+          : data instanceof ArrayBuffer
+            ? data.slice(0)
+            : data;
+      const remote = this.owner.remote?.channel;
+      queueMicrotask(() => {
+        if (remote && remote.readyState === 'open') remote.onmessage?.({ data: payload });
+      });
+    }
+    close() {
+      if (this.readyState === 'closed') return;
+      this.readyState = 'closed';
+      const remote = this.owner.remote?.channel;
+      queueMicrotask(() => {
+        if (remote && remote.readyState !== 'closed') {
+          remote.readyState = 'closed';
+          remote.onclose?.();
+        }
+      });
+    }
+  }
+
+  class ControllablePC {
+    constructor(cfg) {
+      this.cfg = cfg;
+      this.mode = modeByCall(createdPcs.length);
+      this.connectionState = 'new';
+      this.iceConnectionState = 'new';
+      this.iceGatheringState = 'complete';
+      this.localDescription = null;
+      this.remoteDescription = null;
+      this.channel = null;
+      this.remote = null;
+      createdPcs.push(this);
+    }
+    createDataChannel() {
+      this.channel = new ControllableDataChannel(this);
+      return this.channel;
+    }
+    async createOffer() {
+      if (this.mode === 'no-candidates') return { type: 'offer', sdp: emptySdp };
+      pendingOfferer = this;
+      return { type: 'offer', sdp: validHostSdp };
+    }
+    async createAnswer() {
+      if (pendingOfferer && pendingOfferer !== this) {
+        this.remote = pendingOfferer;
+        pendingOfferer.remote = this;
+        pendingOfferer = null;
+      }
+      return { type: 'answer', sdp: validHostSdp };
+    }
+    async setLocalDescription(desc) {
+      this.localDescription = desc;
+    }
+    async setRemoteDescription(desc) {
+      this.remoteDescription = desc;
+      if (desc.type === 'answer' && this.remote) {
+        if (this.mode === 'ice-fail') {
+          queueMicrotask(() => {
+            this.iceConnectionState = 'failed';
+            this.connectionState = 'failed';
+            this.onconnectionstatechange?.();
+          });
+          return;
+        }
+        queueMicrotask(() => {
+          for (const ep of [this, this.remote]) {
+            ep.connectionState = 'connected';
+            ep.iceConnectionState = 'connected';
+            ep.channel.readyState = 'open';
+            ep.channel.onopen?.();
+          }
+        });
+      }
+    }
+    async getStats() {
+      return new Map([
+        ['lc', { id: 'lc', type: 'local-candidate', candidateType: 'host', protocol: 'udp', address: '192.168.1.44', port: 51234 }],
+        ['rc', { id: 'rc', type: 'remote-candidate', candidateType: 'host', protocol: 'udp', address: '192.168.1.99', port: 61234 }],
+        ['cp', { id: 'cp', type: 'candidate-pair', selected: true, state: 'succeeded', localCandidateId: 'lc', remoteCandidateId: 'rc', currentRoundTripTime: 0.008, bytesSent: 1200, bytesReceived: 3400 }],
+        ['dc', { id: 'dc', type: 'data-channel', label: 'uburoom-file', state: 'open', bytesSent: 1000, bytesReceived: 3000 }],
+      ]);
+    }
+    simulateDrop() {
+      this.connectionState = 'failed';
+      this.iceConnectionState = 'failed';
+      this.onconnectionstatechange?.();
+    }
+    close() {
+      this.connectionState = 'closed';
+      this.channel?.close();
+    }
+  }
+
+  const origRtc = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = ControllablePC;
+  t.after(() => {
+    if (origRtc === undefined) delete globalThis.RTCPeerConnection;
+    else globalThis.RTCPeerConnection = origRtc;
+  });
+
+  const blobA1 = new File([new Uint8Array(64 * 1024).fill(5)], 'a1.mp4', { type: 'video/mp4' });
+  const blobA2 = new File([new Uint8Array(64 * 1024).fill(6)], 'a2.mp4', { type: 'video/mp4' });
+  const blobB1 = new File([new Uint8Array(64 * 1024).fill(9)], 'b1.mp4', { type: 'video/mp4' });
+  const [tagA1, tagA2, tagB1] = await Promise.all([
+    fileContentTag(blobA1, 'room-retry'),
+    fileContentTag(blobA2, 'room-retry'),
+    fileContentTag(blobB1, 'room-retry'),
+  ]);
+  const senderAShares = new Map([
+    ['sh-a1', { file: blobA1, size: blobA1.size, contentTag: tagA1 }],
+    ['sh-a2', { file: blobA2, size: blobA2.size, contentTag: tagA2 }],
+    ['sh-a1-v2', { file: blobA1, size: blobA1.size, contentTag: tagA1 }],
+  ]);
+  const senderBShares = new Map([['sh-b1', { file: blobB1, size: blobB1.size, contentTag: tagB1 }]]);
+
+  const offersByPeer = new Map();
+  const senderPeers = new Map();
+  let currentState = {
+    roomId: 'room-retry',
+    revision: 1,
+    mediaVersion: 'v1',
+    media: { fileId: 'fa1', title: 'Movie A1', duration: 60 },
+    directIce: { mode: 'host-only', iceServers: [] },
+    directShares: [{ id: 'sh-a1', fileId: 'fa1', source: 'peer-a', sourceName: 'Alice', size: blobA1.size }],
+    you: { peerId: 'peer-guest', canChooseMedia: false },
+    viewers: [
+      { peerId: 'peer-a', name: 'Alice' },
+      { peerId: 'peer-b', name: 'Bob' },
+      { peerId: 'peer-guest', name: 'Guest' },
+    ],
+  };
+
+  let direct;
+  direct = mountDirect({
+    client: () => ({
+      getState: () => currentState,
+      requestCommand: async (action, args) => {
+        if (action === 'file.signal' && args.kind === 'offer') {
+          offersByPeer.set(args.to, (offersByPeer.get(args.to) || 0) + 1);
+          const shares = args.to === 'peer-b' ? senderBShares : senderAShares;
+          senderPeers.get(args.to)?.close();
+          const sp = createDirectPeer({
+            role: 'sender',
+            shares,
+            signal: sdp =>
+              direct.receive({
+                type: 'file.signal',
+                from: args.to,
+                shareId: args.shareId,
+                pair: args.pair,
+                kind: 'answer',
+                sdp,
+              }),
+            onFailure: () => {},
+          });
+          senderPeers.set(args.to, sp);
+          void sp.accept(args.sdp);
+        }
+        if (action === 'file.signal' && args.kind === 'close') {
+          senderPeers.get(args.to)?.close();
+          senderPeers.delete(args.to);
+        }
+        return { ok: true };
+      },
+    }),
+    player: { getLocalFile: () => null, unlockAudio() {} },
+    supported: true,
+    getRoomId: () => 'room-retry',
+    getLocalCopy: () => null,
+    retryOptions: { maxRetries: 2, baseDelayMs: 25, maxDelayMs: 80, jitterMs: 0 },
+  });
+  t.after(() => {
+    for (const sp of senderPeers.values()) sp.close();
+    direct.stop('', false, { clearCache: true });
+  });
+
+  // 1. Terminal initial ICE failure on peer-a must NOT retry on ordinary playback, readiness, or queue updates!
+  modeByCall = () => 'ice-fail';
+  direct.setReceiveConsent(true, { connectNow: false });
+  direct.update(currentState);
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(direct.getFileTransferInfo('fa1')?.status, 'failed');
+  assert.equal(offersByPeer.get('peer-a'), 1);
+
+  // Send 5 ordinary room snapshots (play/pause, readiness, viewer list) + add a queued share from the SAME failed peer-a.
+  for (let rev = 2; rev <= 6; rev++) {
+    currentState = {
+      ...currentState,
+      revision: rev,
+      state: { paused: rev % 2 === 0, position: rev },
+      directShares:
+        rev >= 4
+          ? [
+              { id: 'sh-a1', fileId: 'fa1', source: 'peer-a', sourceName: 'Alice', size: blobA1.size },
+              { id: 'sh-a2', fileId: 'fa2', source: 'peer-a', sourceName: 'Alice', size: blobA2.size },
+            ]
+          : currentState.directShares,
+    };
+    direct.update(currentState);
+  }
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(offersByPeer.get('peer-a'), 1, 'Ordinary room & queue updates must NEVER trigger unwanted retries');
+  assert.equal(direct.getFileTransferInfo('fa1')?.status, 'failed');
+  assert.equal(direct.getFileTransferInfo('fa2')?.status, 'failed');
+
+  // 2. One failed peer (peer-a) must NOT prevent connecting to another eligible peer (peer-b)!
+  modeByCall = () => 'normal';
+  currentState = {
+    ...currentState,
+    revision: 7,
+    directShares: [
+      ...currentState.directShares,
+      { id: 'sh-b1', fileId: 'fb1', source: 'peer-b', sourceName: 'Bob', size: blobB1.size },
+    ],
+  };
+  direct.update(currentState);
+  direct.syncQueue(currentState, [{ fileId: 'fb1', title: 'Movie B1' }, { fileId: 'fa2', title: 'Movie A2' }], []);
+  for (let i = 0; i < 60; i++) {
+    if (direct.getFileTransferInfo('fb1')?.complete) break;
+    await new Promise(r => setTimeout(r, 15));
+  }
+  assert.equal(direct.getFileTransferInfo('fb1')?.complete, true, 'Healthy peer-b completes even while peer-a is failed');
+  assert.equal(offersByPeer.get('peer-a'), 1, 'Failed peer-a still did not spam offers');
+
+  // 3. Explicit Retry on fa1 succeeds cleanly!
+  direct.retryFile('fa1');
+  for (let i = 0; i < 60; i++) {
+    if (direct.getFileTransferInfo('fa1')?.complete) break;
+    await new Promise(r => setTimeout(r, 15));
+  }
+  assert.equal(direct.getFileTransferInfo('fa1')?.complete, true);
+  assert.equal(offersByPeer.get('peer-a'), 2);
+
+  // 4. Diagnostics report exposes rich stats without leaking raw IPs, ports, SDP, or peer UUIDs.
+  const diag = await direct.getDiagnostics();
+  const diagJson = JSON.stringify(diag);
+  assert.equal(diag.iceMode, 'host-only');
+  assert.equal(diag.relayAllowed, false);
+  assert.ok(diag.peers.length >= 1);
+  assert.equal(diagJson.includes('192.168.1.44'), false, 'raw local IP redacted');
+  assert.equal(diagJson.includes('192.168.1.99'), false, 'raw remote IP redacted');
+  assert.equal(diagJson.includes('peer-a'), false, 'internal peerId redacted');
+  assert.equal(diagJson.includes('webrtc-datachannel'), false, 'raw SDP redacted');
+
+  // 5. Genuinely new sender connection (peer-a-2) initiates a fresh attempt automatically after a prior terminal failure!
+  modeByCall = () => 'ice-fail';
+  currentState = {
+    ...currentState,
+    revision: 8,
+    mediaVersion: 'v2',
+    media: { fileId: 'fa3', title: 'Movie A3', duration: 60 },
+    directShares: [{ id: 'sh-a1', fileId: 'fa3', source: 'peer-a', sourceName: 'Alice', size: blobA1.size }],
+  };
+  // Close existing link to peer-a first by marking peer-a left then returning with fresh failure
+  currentState = {
+    ...currentState,
+    revision: 9,
+    viewers: [
+      { peerId: 'peer-a-new', name: 'Alice' },
+      { peerId: 'peer-guest', name: 'Guest' },
+    ],
+    directShares: [{ id: 'sh-a1-v2', fileId: 'fa3', source: 'peer-a-new', sourceName: 'Alice', size: blobA1.size }],
+  };
+  direct.update(currentState);
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(direct.getFileTransferInfo('fa3')?.status, 'failed');
+  assert.equal(offersByPeer.get('peer-a-new'), 1);
+
+  // Now Alice reconnects again as peer-a-3 and network works -> fresh attempt succeeds automatically!
+  modeByCall = () => 'normal';
+  currentState = {
+    ...currentState,
+    revision: 10,
+    viewers: [
+      { peerId: 'peer-a-3', name: 'Alice' },
+      { peerId: 'peer-guest', name: 'Guest' },
+    ],
+    directShares: [{ id: 'sh-a1-v2', fileId: 'fa3', source: 'peer-a-3', sourceName: 'Alice', size: blobA1.size }],
+  };
+  direct.update(currentState);
+  for (let i = 0; i < 60; i++) {
+    if (direct.getFileTransferInfo('fa3')?.complete) break;
+    await new Promise(r => setTimeout(r, 15));
+  }
+  assert.equal(direct.getFileTransferInfo('fa3')?.complete, true);
+
+  // 6. Transient post-open drop triggers bounded backoff retries (maxRetries=2) and then becomes terminal!
+  const blobSlow = new File([new Uint8Array(64 * 1024).fill(12)], 'slow.mp4', { type: 'video/mp4' });
+  const tagSlow = await fileContentTag(blobSlow, 'room-retry');
+  // Hold sender meta response so transfer remains incomplete when we drop the open link.
+  let holdRequests = true;
+  const origRequest = senderAShares.get('sh-a1');
+  assert.ok(origRequest);
+  let dropTargetPc = null;
+  let transientOffers = 0;
+  const direct2 = mountDirect({
+    client: () => ({
+      getState: () => st2,
+      requestCommand: async (action, args) => {
+        if (action === 'file.signal' && args.kind === 'offer') {
+          transientOffers++;
+          const rxPc = createdPcs[createdPcs.length - 1];
+          dropTargetPc = rxPc;
+          const sp = createDirectPeer({
+            role: 'sender',
+            shares: new Map([['sh-slow', { file: blobSlow, size: blobSlow.size, contentTag: tagSlow }]]),
+            signal: sdp => {
+              if (transientOffers <= 3) {
+                // First connection opens, then drops; subsequent retries fail during ICE so retry budget exhausts.
+                direct2.receive({
+                  type: 'file.signal',
+                  from: 'peer-t',
+                  shareId: args.shareId,
+                  pair: args.pair,
+                  kind: 'answer',
+                  sdp,
+                });
+              }
+            },
+            onFailure: () => {},
+          });
+          t.after(() => sp.close());
+          if (holdRequests) {
+            // Keep channel open without completing file by delaying meta on sender side via share swap
+            sp.setShares(new Map());
+          }
+          void sp.accept(args.sdp);
+        }
+        return { ok: true };
+      },
+    }),
+    player: { getLocalFile: () => null, unlockAudio() {} },
+    supported: true,
+    getRoomId: () => 'room-t',
+    getLocalCopy: () => null,
+    retryOptions: { maxRetries: 2, baseDelayMs: 25, maxDelayMs: 60, jitterMs: 0 },
+  });
+  t.after(() => direct2.stop('', false, { clearCache: true }));
+  let st2 = {
+    roomId: 'room-t',
+    revision: 1,
+    mediaVersion: 'v1',
+    media: { fileId: 'ft1', title: 'Transient Movie', duration: 60 },
+    directIce: { mode: 'host-only', iceServers: [] },
+    directShares: [{ id: 'sh-slow', fileId: 'ft1', source: 'peer-t', sourceName: 'Tessa', size: blobSlow.size }],
+    you: { peerId: 'peer-rx', canChooseMedia: false },
+    viewers: [
+      { peerId: 'peer-t', name: 'Tessa' },
+      { peerId: 'peer-rx', name: 'Rx' },
+    ],
+  };
+  modeByCall = () => 'normal';
+  direct2.setReceiveConsent(true, { connectNow: false });
+  direct2.update(st2);
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(transientOffers, 1);
+
+  // Drop the OPEN connection -> transient! Retry #1 scheduled (attempt 1 of 2), status = 'reconnecting'.
+  dropTargetPc.simulateDrop();
+  assert.equal(direct2.getFileTransferInfo('ft1')?.status, 'reconnecting');
+  assert.equal(direct2.getFileTransferInfo('ft1')?.retryAttempt, 1);
+
+  // Wait for retry #1 to open, then drop it too -> Retry #2 scheduled (attempt 2 of 2).
+  await new Promise(r => setTimeout(r, 45));
+  assert.equal(transientOffers, 2);
+  dropTargetPc.simulateDrop();
+  assert.equal(direct2.getFileTransferInfo('ft1')?.status, 'reconnecting');
+  assert.equal(direct2.getFileTransferInfo('ft1')?.retryAttempt, 2);
+
+  // Wait for retry #2 to open, then drop it -> maxRetries=2 exhausted -> TERMINAL failed!
+  await new Promise(r => setTimeout(r, 75));
+  assert.equal(transientOffers, 3);
+  dropTargetPc.simulateDrop();
+  assert.equal(direct2.getFileTransferInfo('ft1')?.status, 'failed');
+
+  // Wait beyond maxDelayMs and send ordinary room updates -> ZERO further offers!
+  st2 = { ...st2, revision: 2 };
+  direct2.update(st2);
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(transientOffers, 3, 'Exhausted bounded retries must not loop');
+});
+
+test('Phase 1.4: optional DIRECT_STUN_URLS enables direct srflx/prflx SDP while strictly rejecting TURN and relay candidates', async t => {
+  const baseSdp = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+  const hostLine = 'a=candidate:1 1 udp 2122260223 device.local 5000 typ host\r\n';
+  const srflxLine = 'a=candidate:2 1 udp 1686052607 198.51.100.12 52110 typ srflx raddr 0.0.0.0 rport 0\r\n';
+  const relayLine = 'a=candidate:3 1 udp 41885439 192.0.2.9 60000 typ relay raddr 198.51.100.12 rport 52110\r\n';
+
+  // 1. Default worker (no DIRECT_STUN_URLS) stays host-only and rejects srflx!
+  const defaultRoomId = await createRoom(base);
+  const defOwner = await join(t, defaultRoomId, undefined, base, 'Host');
+  assert.deepEqual(defOwner.state.directIce, { mode: 'host-only', iceServers: [] });
+  assert.ok((await defOwner.command('queue.add', { item: { file: { title: 'Default', durationMs: 60000, share: true } } })).ok);
+  const defGuest = await join(t, defaultRoomId, undefined, base, 'Guest');
+  const defShare = defGuest.state.direct;
+  assert.equal(
+    (await defGuest.command('file.signal', { to: defShare.source, shareId: defShare.id, pair: crypto.randomUUID(), kind: 'offer', sdp: baseSdp + hostLine + srflxLine })).status,
+    409,
+    'host-only default rejects srflx candidates',
+  );
+
+  // 2. Worker explicitly configured with a local STUN URL accepts srflx while STILL rejecting relay!
+  const stunWorker = await unstable_dev('src/worker.mjs', {
+    local: true, persist: false, port: 0, inspectorPort: 0, envFiles: [], logLevel: 'error',
+    vars: { DIRECT_STUN_URLS: 'stun:127.0.0.1:3478' },
+    experimental: { watch: false, disableDevRegistry: true, disableExperimentalWarning: true },
+  });
+  t.after(() => stunWorker.stop());
+  const stunOrigin = 'http://127.0.0.1:' + stunWorker.port;
+  const stunRoomId = await createRoom(stunOrigin);
+  const stunOwner = await join(t, stunRoomId, undefined, stunOrigin, 'Host');
+  assert.deepEqual(stunOwner.state.directIce, {
+    mode: 'stun',
+    iceServers: [{ urls: 'stun:127.0.0.1:3478' }],
+  });
+  assert.ok((await stunOwner.command('queue.add', { item: { file: { title: 'StunTest', durationMs: 60000, share: true } } })).ok);
+  const stunGuest = await join(t, stunRoomId, undefined, stunOrigin, 'Guest');
+  const stunShare = stunGuest.state.direct;
+  const gotOffer = stunOwner.receive(m => m.type === 'file.signal');
+  assert.ok(
+    (await stunGuest.command('file.signal', { to: stunShare.source, shareId: stunShare.id, pair: crypto.randomUUID(), kind: 'offer', sdp: baseSdp + hostLine + srflxLine })).ok,
+    'STUN mode accepts host + srflx direct candidates',
+  );
+  await gotOffer;
+  assert.equal(
+    (await stunGuest.command('file.signal', { to: stunShare.source, shareId: stunShare.id, pair: crypto.randomUUID(), kind: 'offer', sdp: baseSdp + hostLine + srflxLine + relayLine })).status,
+    409,
+    'STUN mode still strictly rejects relay candidates',
+  );
+
+  // 3. Worker configured with a TURN URL refuses TURN and falls back to host-only!
+  const turnWorker = await unstable_dev('src/worker.mjs', {
+    local: true, persist: false, port: 0, inspectorPort: 0, envFiles: [], logLevel: 'error',
+    vars: { DIRECT_STUN_URLS: 'turn:relay.invalid:3478' },
+    experimental: { watch: false, disableDevRegistry: true, disableExperimentalWarning: true },
+  });
+  t.after(() => turnWorker.stop());
+  const turnOrigin = 'http://127.0.0.1:' + turnWorker.port;
+  const turnOwner = await join(t, await createRoom(turnOrigin), undefined, turnOrigin, 'Host');
+  assert.deepEqual(turnOwner.state.directIce, { mode: 'host-only', iceServers: [] });
+
+  // 4. wrangler.jsonc configures approved direct-only Cloudflare STUN (no TURN).
+  const cfg = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
+  assert.equal(cfg.vars?.DIRECT_STUN_URLS, 'stun:stun.cloudflare.com:3478');
+});
+
+test('Phase 2.4: room-scoped swarm grants enable same-room peer signaling, survive origin disconnect, reclaim on return, and revoke room-wide on Stop sharing', async t => {
+  const { createOriginSigner } = await import('../upstream/uburoom/shared/direct-integrity.mjs');
+  const signer = await createOriginSigner();
+  const sdp = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 2122260223 device.local 5111 typ host\r\n';
+  const relaySdp = sdp + 'a=candidate:2 1 udp 41885439 192.0.2.9 60000 typ relay raddr 0.0.0.0 rport 0\r\n';
+
+  const id = await createRoom();
+  const otherRoomId = await createRoom();
+  const origin = await join(t, id, undefined, base, 'Origin');
+  const alice = await join(t, id, undefined, base, 'Alice');
+  const bob = await join(t, id, undefined, base, 'Bob');
+  const outsider = await join(t, otherRoomId, undefined, base, 'Outsider');
+
+  // Invalid originKey is rejected on file.share.
+  const added = await origin.command('queue.add', {
+    item: { file: { title: 'Swarm Film', durationMs: 600000, share: true, size: 10_000_000, originKey: signer.originKey } },
+  });
+  assert.ok(added.ok && added.shareId && added.fileId);
+  assert.equal(origin.state.direct.originKey, signer.originKey);
+  assert.equal(origin.state.direct.swarm, true);
+  assert.equal(origin.state.direct.originOnline, true);
+
+  // Explicit contribution consent is bound to live socket and reflected in viewers[].contributing.
+  assert.equal(alice.state.you.contributing, false);
+  const contribState = bob.receive(m => m.type === 'state' && m.viewers.some(v => v.peerId === alice.state.you.peerId && v.contributing));
+  assert.ok((await alice.command('file.contribute', { enabled: true })).ok);
+  await contribState;
+  assert.equal(alice.state.you.contributing, true);
+
+  // Replacement socket does NOT silently inherit contributing=true without explicit opt-in.
+  const aliceReplaced = await join(t, id, alice.identity, base, 'Alice');
+  assert.equal(aliceReplaced.state.you.contributing, false);
+  assert.ok((await aliceReplaced.command('file.contribute', { enabled: true })).ok);
+
+  // Same-room peer-to-peer signaling (Alice -> Bob and Bob -> Alice) is authorized for verified swarm share!
+  const pairId = crypto.randomUUID();
+  const bobGotOffer = bob.receive(m => m.type === 'file.signal' && m.kind === 'offer' && m.pair === pairId);
+  assert.ok((await aliceReplaced.command('file.signal', { to: bob.state.you.peerId, shareId: added.shareId, pair: pairId, kind: 'offer', sdp })).ok);
+  const offerEvt = await bobGotOffer;
+  assert.equal(offerEvt.from, aliceReplaced.state.you.peerId);
+
+  const aliceGotAns = aliceReplaced.receive(m => m.type === 'file.signal' && m.kind === 'answer' && m.pair === pairId);
+  assert.ok((await bob.command('file.signal', { to: aliceReplaced.state.you.peerId, shareId: added.shareId, pair: pairId, kind: 'answer', sdp })).ok);
+  await aliceGotAns;
+
+  // Cross-room signaling, relay SDP, and stale replaced peer IDs remain strictly rejected!
+  assert.equal((await aliceReplaced.command('file.signal', { to: outsider.state.you.peerId, shareId: added.shareId, pair: pairId, kind: 'offer', sdp })).status, 409);
+  assert.equal((await outsider.command('file.signal', { to: bob.state.you.peerId, shareId: added.shareId, pair: pairId, kind: 'offer', sdp })).status, 409);
+  assert.equal((await aliceReplaced.command('file.signal', { to: bob.state.you.peerId, shareId: added.shareId, pair: pairId, kind: 'offer', sdp: relaySdp })).status, 409);
+  assert.equal((await bob.command('file.signal', { to: alice.state.you.peerId, shareId: added.shareId, pair: pairId, kind: 'offer', sdp })).status, 409);
+
+  // Unexpected original sender departure keeps verified swarm grant alive (originOnline=false, no file.revoked)!
+  let gotRevoked = false;
+  bob.ws.addEventListener('message', e => {
+    if (JSON.parse(e.data).type === 'file.revoked') gotRevoked = true;
+  });
+  const originViewerId = origin.identity.viewerId;
+  const originDroppedBob = bob.receive(m => m.type === 'state' && m.direct?.id === added.shareId && m.direct.originOnline === false && !m.viewers.some(v => v.viewerId === originViewerId));
+  const originDroppedAlice = aliceReplaced.receive(m => m.type === 'state' && m.direct?.id === added.shareId && m.direct.originOnline === false && !m.viewers.some(v => v.viewerId === originViewerId));
+  await origin.leave();
+  const [afterDrop] = await Promise.all([originDroppedBob, originDroppedAlice]);
+  assert.equal(gotRevoked, false);
+  assert.equal(afterDrop.direct.source, '');
+  assert.equal(afterDrop.direct.originKey, signer.originKey);
+
+  // Remaining authorized peers can STILL signal each other after original sender departed!
+  const postDropPair = crypto.randomUUID();
+  const bobPostOffer = bob.receive(m => m.type === 'file.signal' && m.pair === postDropPair);
+  const postRes = await aliceReplaced.command('file.signal', { to: bob.state.you.peerId, shareId: added.shareId, pair: postDropPair, kind: 'offer', sdp });
+  assert.ok(postRes.ok, `Expected post-drop peer signaling to succeed, got ${JSON.stringify(postRes)}`);
+  await bobPostOffer;
+
+  // Original sender reconnects and reclaims the same shareId with the same originKey!
+  const originBack = await join(t, id, origin.identity, base, 'Origin');
+  const reclaimed = await originBack.command('file.share', { fileId: added.fileId, size: 10_000_000, originKey: signer.originKey });
+  assert.ok(reclaimed.ok && reclaimed.resumed === true && reclaimed.shareId === added.shareId);
+  assert.equal(originBack.state.direct.originOnline, true);
+  assert.equal(originBack.state.direct.source, originBack.state.you.peerId);
+
+  // Non-origin, non-creator cannot stop sharing (403).
+  assert.equal((await bob.command('file.stop', { shareId: added.shareId })).status, 403);
+
+  // Explicit Stop sharing revokes the grant across the ENTIRE swarm and rejects further peer signaling!
+  const aliceRevoked = aliceReplaced.receive(m => m.type === 'file.revoked' && m.shareId === added.shareId);
+  const bobRevoked = bob.receive(m => m.type === 'file.revoked' && m.shareId === added.shareId);
+  assert.ok((await originBack.command('file.stop', { shareId: added.shareId })).ok);
+  await Promise.all([aliceRevoked, bobRevoked]);
+  assert.equal(originBack.state.direct, null);
+  assert.equal((await aliceReplaced.command('file.signal', { to: bob.state.you.peerId, shareId: added.shareId, pair: crypto.randomUUID(), kind: 'offer', sdp })).status, 409);
+
+  // Kicking a participant immediately closes signaling to/from them.
+  const reshared = await originBack.command('file.share', { fileId: added.fileId, size: 10_000_000, originKey: signer.originKey });
+  assert.ok(reshared.ok);
+  const bobKicked = bob.receive(m => m.type === 'kicked');
+  assert.ok((await originBack.command('room.kick', { userId: bob.state.you.userId })).ok);
+  await bobKicked;
+  assert.equal((await aliceReplaced.command('file.signal', { to: bob.state.you.peerId, shareId: reshared.shareId, pair: crypto.randomUUID(), kind: 'offer', sdp })).status, 409);
 });

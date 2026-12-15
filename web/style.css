@@ -22,8 +22,247 @@
   html[data-signed-in='true'] #plex-signin-btn {
     display: none;
   }
-  html:not([data-signed-in='true']) #create-room-btn,
-  html:not([data-signed-in='true']) #join-form {
+  #file-home {
+    display: none;
+    align-self: center;
+    color: var(--muted);
+  }
+  .file-invite #file-home {
+    display: block;
+  }
+  .file-invite :is(#join-form, #plex-signin-btn, #lobby-details, #file-start),
+  .idle-player #stage:has(#file-copy:not([hidden])) :is(#title, #viewers, #ready-status) {
+    display: none;
+  }
+  .guest-name-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+  }
+  .guest-name-row input {
+    flex: 1;
+    min-width: 0;
+  }
+  .wn-invite-join {
+    display: grid;
+    gap: var(--space-14);
+    text-align: left;
+  }
+  .wn-invite-join[hidden] {
+    display: none;
+  }
+  .wn-invite-meta {
+    display: grid;
+    gap: var(--space-4);
+    padding: var(--space-12) var(--space-14);
+    border-radius: var(--radius-12);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+  }
+  .wn-invite-file-title {
+    font-size: var(--font-size-16);
+    font-weight: 700;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .wn-invite-file-sub {
+    margin: 0;
+    font-size: var(--font-size-12);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .wn-invite-name-field {
+    display: grid;
+    gap: var(--space-6);
+  }
+  .wn-invite-name-field label {
+    font-size: var(--font-size-12);
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .wn-shuffle-btn {
+    flex: none;
+    gap: var(--space-6);
+    padding-inline: var(--space-12);
+    white-space: nowrap;
+  }
+  .wn-shuffle-btn svg {
+    width: 17px;
+    height: 17px;
+    flex: none;
+  }
+  .wn-invite-primary {
+    width: 100%;
+    min-height: 44px;
+  }
+  .wn-invite-disclosure {
+    margin: calc(var(--space-6) * -1) 0 0;
+    text-align: center;
+    line-height: 1.4;
+  }
+  .wn-invite-secondary-row {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--space-14);
+  }
+  .wn-text-link {
+    background: none;
+    border: 0;
+    padding: var(--space-4) var(--space-6);
+    min-height: 36px;
+    color: var(--muted);
+    font-size: var(--font-size-14);
+    font-weight: 500;
+    border-radius: var(--radius-8);
+    cursor: pointer;
+  }
+  .wn-text-link:hover {
+    color: var(--text);
+    background: var(--elevated);
+  }
+  .wn-file-picker-field {
+    display: grid;
+    gap: var(--space-6);
+    min-width: 0;
+  }
+  .wn-field-label {
+    font-size: var(--font-size-14);
+    font-weight: 500;
+    color: var(--text);
+  }
+  .wn-sr-file-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .wn-file-pick-btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .wn-file-pick-btn[hidden] {
+    display: none;
+  }
+  .wn-file-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-10);
+    padding: var(--space-10) var(--space-12);
+    border-radius: var(--radius-10);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+    font-size: var(--font-size-14);
+  }
+  .wn-file-summary[hidden] {
+    display: none;
+  }
+  .wn-file-summary-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .wn-file-summary-size {
+    flex: none;
+    color: var(--muted);
+    font-size: var(--font-size-12);
+    font-variant-numeric: tabular-nums;
+  }
+  .wn-share-toggle-box {
+    display: grid;
+    gap: var(--space-6);
+    padding: var(--space-12);
+    border-radius: var(--radius-12);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+  }
+  .wn-share-toggle-box p {
+    margin: 0;
+  }
+  .wn-share-toggle-box[hidden] {
+    display: none;
+  }
+  .wn-share-toggle-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+    cursor: pointer;
+  }
+  .wn-share-toggle-label {
+    font-size: var(--font-size-14);
+    font-weight: 600;
+    color: var(--text);
+  }
+  .wn-share-toggle-head input.watch-switch {
+    width: auto;
+    flex: none;
+  }
+  .wn-empty-disclosure {
+    margin: var(--space-10) auto 0;
+    max-width: 38ch;
+    text-align: center;
+    line-height: 1.4;
+  }
+  .wn-empty-disclosure[hidden] {
+    display: none;
+  }
+  #file-form h2, #empty-title, .wn-lobby-pitch {
+    overflow-wrap: anywhere;
+  }
+  #movie-file::file-selector-button {
+    font: inherit;
+    color: var(--text);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-10);
+    padding: var(--space-9) var(--space-12);
+    margin-right: var(--space-8);
+    cursor: pointer;
+  }
+  #file-form, #file-fields, #file-form label {
+    display: grid;
+    gap: var(--space-12);
+    min-width: 0;
+  }
+  #file-form {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 0;
+  }
+  #guest-label {
+    display: grid;
+    gap: var(--space-6);
+  }
+  #guest-name-roll {
+    flex: none;
+  }
+  #file-form .dialog-actions {
+    justify-content: flex-end;
+  }
+  #file-form label {
+    gap: var(--space-6);
+  }
+  #file-form input {
+    width: 100%;
+    min-width: 0;
+  }
+  #file-form :is(h2, p) {
+    margin: 0;
+  }
+  html:not([data-signed-in='true']) .wn-join-row {
+    flex-basis: 100%;
+    max-width: 350px;
+  }
+  html:not([data-signed-in='true']) #create-room-btn {
     display: none;
   }
 
@@ -319,6 +558,93 @@
     padding: var(--space-50) var(--space-14) var(--space-60);
   }
 
+  /* Compact Room card header, roster rows and anchored menus */
+  #options-panel {
+    padding: var(--space-16) var(--space-18);
+  }
+  #options-panel .watch-panel-header {
+    margin-bottom: var(--space-10);
+    align-items: center;
+  }
+  #options-panel .room-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+  }
+  #options-panel .room-header-actions > button {
+    margin: 0;
+    height: 36px;
+    min-height: 36px;
+  }
+  #room-participants.room-roster {
+    --role-column: 28px;
+    --room-row-height: 38px;
+    height: auto;
+    max-height: calc(8 * var(--room-row-height));
+  }
+  #room-participants.room-roster.has-sync .wn-room-person {
+    grid-template-columns: var(--role-column) minmax(0, 1fr) auto 18px;
+    gap: var(--space-6);
+    padding: var(--space-2) var(--space-4);
+    border-radius: var(--radius-8);
+  }
+  #room-participants.room-roster.has-sync.can-kick .wn-room-person {
+    grid-template-columns: var(--role-column) minmax(0, 1fr) auto 18px 32px;
+  }
+  #room-participants.room-roster.has-sync .wn-viewer-speed {
+    grid-column: 3;
+    font-size: var(--font-size-12);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  #room-participants.room-roster.has-sync .wn-viewer-speed[hidden] {
+    display: none;
+  }
+  #room-participants.room-roster.has-sync .room-roster-sync-quality {
+    grid-column: 4;
+    width: 18px;
+    height: 18px;
+    cursor: default;
+  }
+  #room-participants.room-roster.has-sync .room-roster-action {
+    grid-column: 5;
+  }
+  .wn-invite-btn {
+    gap: var(--space-5);
+    padding: 0 var(--space-12);
+    min-height: 36px;
+    height: 36px;
+    font-size: var(--font-size-14);
+    font-weight: 600;
+    border-radius: var(--radius-10);
+    white-space: nowrap;
+  }
+  .wn-invite-btn svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+  .wn-room-menu-btn {
+    min-width: 36px;
+    min-height: 36px;
+    width: 36px;
+    height: 36px;
+    padding: var(--space-6);
+  }
+  .wn-viewer-menu-btn {
+    min-width: 32px;
+    min-height: 32px;
+    width: 32px;
+    height: 32px;
+    padding: var(--space-4);
+    background: transparent;
+    color: var(--muted);
+  }
+  .wn-viewer-menu-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
   .wn-ready-dot {
     width: 8px;
     height: 8px;
@@ -329,9 +655,357 @@
   .wn-ready-dot.is-ready {
     background: var(--success);
   }
+
+  /* Anchored action menu (Room Invite, Room Overflow, Viewer, Media Item) */
+  .wn-menu {
+    position: fixed;
+    z-index: var(--z-popover, 100);
+    min-width: 204px;
+    max-width: min(280px, calc(100vw - 16px));
+    padding: var(--space-6);
+    border-radius: var(--radius-12);
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: 0 12px 32px var(--black-a45);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    box-sizing: border-box;
+  }
+  .wn-menu[hidden] {
+    display: none;
+  }
+  .wn-menu-item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    width: 100%;
+    min-height: 38px;
+    padding: var(--space-6) var(--space-10);
+    border: 0;
+    border-radius: var(--radius-8);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: var(--font-size-14);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+  }
+  .wn-menu-item:hover:not(:disabled),
+  .wn-menu-item:focus-visible {
+    background: var(--hover);
+  }
+  .wn-menu-item svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    color: var(--muted);
+  }
+  .wn-menu-item.is-danger {
+    color: var(--error);
+  }
+  .wn-menu-item.is-danger svg {
+    color: var(--error);
+  }
+  .wn-menu-switch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+    min-height: 38px;
+    padding: var(--space-6) var(--space-10);
+    border-radius: var(--radius-8);
+    font-size: var(--font-size-14);
+    font-weight: 500;
+    color: var(--text);
+    cursor: pointer;
+    box-sizing: border-box;
+  }
+  .wn-menu-switch:hover {
+    background: var(--hover);
+  }
+  .wn-menu-switch-label {
+    min-width: 0;
+  }
+  .wn-menu-select-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-10);
+    min-height: 38px;
+    padding: var(--space-6) var(--space-10);
+    border-radius: var(--radius-8);
+    font-size: var(--font-size-14);
+    font-weight: 500;
+    color: var(--text);
+    box-sizing: border-box;
+  }
+  .wn-menu-select {
+    font: inherit;
+    font-size: var(--font-size-12);
+    font-weight: 500;
+    color: var(--text);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-6);
+    padding: var(--space-4) var(--space-8);
+    min-height: 28px;
+    cursor: pointer;
+  }
+  .wn-invite-contribute-box {
+    margin: 0;
+  }
+  .wn-empty-contribute {
+    width: min(100%, 340px);
+    margin: var(--space-6) auto 0;
+    padding: var(--space-8) var(--space-12);
+    border-radius: var(--radius-10);
+    background: color-mix(in srgb, var(--elevated) 75%, transparent);
+    border: 1px solid var(--border);
+    text-align: left;
+    box-sizing: border-box;
+  }
+  .wn-empty-contribute .hint {
+    margin: var(--space-4) 0 0;
+    font-size: var(--font-size-12);
+  }
+  .wn-empty-contribute[hidden] {
+    display: none;
+  }
+  .wn-menu-divider {
+    height: 1px;
+    background: var(--border);
+    margin: var(--space-4) var(--space-6);
+  }
+
+  /* Now Playing, Queue, and End Screen transfer progress & contextual menu */
+  .wn-now-transfer {
+    margin-top: var(--space-8);
+    display: grid;
+    gap: var(--space-4);
+  }
+  .wn-transfer-bar {
+    width: 100%;
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--border) 85%, transparent);
+    overflow: hidden;
+  }
+  .wn-transfer-bar[hidden] {
+    display: none;
+  }
+  .wn-transfer-bar-mini {
+    height: 3px;
+    margin-top: var(--space-3);
+    max-width: 160px;
+  }
+  .wn-transfer-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: inherit;
+    background: var(--primary);
+    transition: width 0.2s ease;
+  }
+  .wn-now-transfer[data-state='complete'] .wn-transfer-fill,
+  .wn-queue-file-row[data-state='complete'] .wn-transfer-fill {
+    background: var(--success);
+  }
+  .wn-transfer-status-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    min-width: 0;
+  }
+  .wn-transfer-status-row:has(.wn-transfer-status:empty):has(.wn-inline-action[hidden]) {
+    display: none;
+  }
+  .wn-transfer-status {
+    font-size: var(--font-size-12);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .wn-now-transfer[data-state='complete'] .wn-transfer-status,
+  .wn-queue-file-row[data-state='complete'] .wn-queue-file-status {
+    color: var(--success);
+    font-weight: 600;
+  }
+  .wn-now-transfer[data-state='failed'] .wn-transfer-status,
+  .wn-queue-file-row[data-state='failed'] .wn-queue-file-status {
+    color: var(--error);
+  }
+  .wn-inline-action {
+    background: none;
+    border: 0;
+    padding: var(--space-2) var(--space-6);
+    min-height: 24px;
+    border-radius: var(--radius-6);
+    color: var(--accent-text);
+    font: inherit;
+    font-size: var(--font-size-12);
+    font-weight: 600;
+    cursor: pointer;
+    flex: none;
+  }
+  .wn-inline-action:hover {
+    background: var(--hover);
+    text-decoration: underline;
+  }
+  .wn-inline-action[hidden] {
+    display: none;
+  }
+  .wn-transfer-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    min-width: 0;
+  }
+  .wn-transfer-source {
+    font-size: var(--font-size-12);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wn-media-menu-btn {
+    flex: none;
+    min-width: 28px;
+    min-height: 28px;
+    width: 28px;
+    height: 28px;
+    padding: var(--space-3);
+    background: transparent;
+    border-radius: var(--radius-8);
+    color: var(--muted);
+  }
+  .wn-media-menu-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .wn-media-menu-btn svg {
+    width: 18px;
+    height: 18px;
+  }
+  .wn-queue-file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-6);
+    margin-top: var(--space-2);
+    min-width: 0;
+  }
+  .wn-queue-file-status-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+  .wn-queue-file-status {
+    display: block;
+    font-size: var(--font-size-12);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .wn-queue-file-row[data-state='missing'] .wn-queue-file-status {
+    color: var(--accent-text);
+    cursor: pointer;
+  }
+  .wn-queue-file-row[data-state='missing'] .wn-queue-file-status:hover {
+    text-decoration: underline;
+  }
+  .wn-ending-transfer {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+    margin-top: var(--space-10);
+    padding: var(--space-4) var(--space-6) var(--space-4) var(--space-12);
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--elevated) 80%, transparent);
+    border: 1px solid var(--border);
+    font-size: var(--font-size-12);
+    color: var(--muted);
+  }
+  .wn-ending-transfer[hidden] {
+    display: none;
+  }
+  .wn-ending-transfer-text {
+    font-variant-numeric: tabular-nums;
+  }
+  .wn-diag-details {
+    margin-top: var(--space-10);
+    border-top: 1px solid var(--border);
+    padding-top: var(--space-8);
+  }
+  .wn-diag-details summary {
+    cursor: pointer;
+    font-size: var(--font-size-13);
+    font-weight: 600;
+    color: var(--text);
+  }
+  .wn-diag-body {
+    margin-top: var(--space-8);
+    display: grid;
+    gap: var(--space-8);
+  }
+  .wn-diag-list {
+    display: grid;
+    gap: var(--space-6);
+    font-size: var(--font-size-12);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .wn-diag-row {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-6) var(--space-8);
+    border-radius: var(--radius-8);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+  }
+  .wn-diag-row-title {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .wn-diag-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-6);
+  }
 }
 
 @layer layout {
+  html:not([data-signed-in='true']) :is(#library-panel, #section-tab-media),
+  body.file-view :is(#library-panel, #section-tab-media),
+  body.file-view .queue-no-current .queue-now-playing button {
+    display: none;
+  }
+  @container queue (max-width: 440px) {
+    body.file-view:not([data-layout='phone']) .queue-up-next {
+      display: none;
+    }
+  }
+  @container queue (max-width: 342px) {
+    body.file-view:not([data-layout='phone']) #queue-upload-open .watch-control-label {
+      display: none;
+    }
+  }
+  body.file-view #queue-upload-open {
+    width: auto;
+    padding-inline: var(--space-8);
+    gap: var(--space-6);
+    white-space: nowrap;
+  }
+  body.file-view .queue-layout:has(.queue-entry) {
+    min-height: 244px;
+  }
   /* On a direct link the player size is unknown until the first snapshot.
      Keep Media out of view while the stage above it takes its final size. */
   body[data-entering-room='restore'] #library-panel,
@@ -418,9 +1092,6 @@
   html:not([data-signed-in='true']) body.outside-room #viewing-section {
     width: min(100%, 560px);
     margin-inline: auto;
-  }
-  html:not([data-signed-in='true']) body.outside-room #library-panel {
-    display: none;
   }
   html:not([data-signed-in='true']) body.outside-room #stage {
     min-height: 0;
@@ -518,8 +1189,10 @@
     .wn-signin-btn {
       width: 100%;
     }
+    html:not([data-signed-in='true']) .wn-join-row,
     .wn-join-row {
       flex: none;
+      align-self: center;
       width: 100%;
     }
   }

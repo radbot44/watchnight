@@ -24,8 +24,8 @@ function getIdentity(overrides) {
 }
 
 export function createRoomClient({
-  roomId, displayName, watchPlayer, getSyncCorrectionMode,
-  onState, onMediaChange, onAutoplayBlocked, onError, onExit, onConnection,
+  roomId, displayName, guest = false, watchPlayer, getSyncCorrectionMode, getContributing,
+  onState, onMediaChange, onAutoplayBlocked, onError, onExit, onConnection, onDirect, onHeartbeat,
   origin, identity, WebSocketImpl = globalThis.WebSocket,
 }) {
   const { viewerSecret, viewerId } = getIdentity(identity);
@@ -218,16 +218,22 @@ export function createRoomClient({
     cancelRepeat: id => clearInterval(id),
   });
 
-  const events = ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'canplay'];
+  const events = ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'canplay', 'timeupdate'];
   const cleanups = events.map(ev => {
     const listener = () => {
+      if (ev === 'timeupdate') {
+        if (state?.media && mediaLoadedVersion === state.mediaVersion && readyVersion !== state.mediaVersion) {
+          void reportReadiness();
+        }
+        return;
+      }
       if (ev === 'waiting') { playerWaiting = true; stopFrameSampling('waiting'); }
       if (ev === 'pause') stopFrameSampling('pause');
       if (ev === 'seeking') stopFrameSampling('seek');
       if (ev === 'playing' || ev === 'canplay' || ev === 'seeked') playerWaiting = false;
       if (ev === 'playing') scheduleFrameSample();
       sync.event(ev);
-      if (ev === 'canplay' || ev === 'seeked') {
+      if (ev === 'canplay' || ev === 'seeked' || ev === 'playing') {
         void sync.synchronize().then(() => reportReadiness());
       }
     };
@@ -298,7 +304,14 @@ export function createRoomClient({
       if (ws !== socket) return;
       reconnectAttempts = 0;
       onConnection?.('connected');
-      send({ type: 'join', viewerSecret, viewerId, displayName });
+      send({
+        type: 'join',
+        viewerSecret,
+        viewerId,
+        displayName,
+        guest,
+        ...(getContributing?.() ? { contributing: true } : {}),
+      });
       pingClock();
       for (const delay of [250, 500]) setTimeout(() => { if (ws === socket) pingClock(); }, delay);
       clearInterval(clockTimer);
@@ -308,7 +321,9 @@ export function createRoomClient({
       if (ws !== socket) return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'file.signal' || msg.type === 'file.revoked') { onDirect?.(msg); return; }
       if (msg.type === 'ping') {
+        onHeartbeat?.();
         const rttMs = latestRttMs();
         send({ type: 'pong', t: msg.t, ...(rttMs !== undefined ? { rttMs } : {}) });
         return;
@@ -393,6 +408,7 @@ export function createRoomClient({
     if (ws) {
       pendingPings.clear();
       rejectPendingCommands('Reconnecting.');
+      onConnection?.('disconnected');
       lastReadinessReported = '';
       const stale = ws;
       ws = null;
@@ -454,6 +470,11 @@ export function createRoomClient({
     markStreamUnavailable(msg = '') {
       if (!state?.media) return;
       playbackError = msg;
+      if (mediaLoadedVersion === state.mediaVersion) {
+        send({ type: 'ready', mediaVersion: state.mediaVersion, readinessVersion: state.readinessVersion, ready: false });
+      }
+      mediaLoadedVersion = readyVersion = null;
+      lastReadinessReported = '';
       send({ type: 'stream', mediaVersion: state.mediaVersion, available: false });
       if (msg) onError?.(msg);
     },

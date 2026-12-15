@@ -269,7 +269,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       if (!gpuWarmed) { gpuWarmed = true; warmUbuPlayerGpu(); }
       mode = localFile ? 'local' : 'ubuplayer';
       const source = localFile
-        ? { file: localFile }
+        ? (localFile.reader ? { reader: localFile.reader } : { file: localFile })
         : {
             readerFactory: signal => new DirectPlexRangeReader(resolved.directUrl, {
               direct: true,
@@ -434,7 +434,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       }
     },
     setQuality(nextQuality, getTarget) {
-      if (!current && !localFile) return;
+      if (!current) return;
       if (nextQuality === quality && !localFile) return;
       localFile = null;
       void open(current, { quality: nextQuality, audioId, subtitleId, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
@@ -460,6 +460,10 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       subtitleMode = nextMode === 'burn' ? 'burn' : 'auto';
       if (!current || localFile || !subtitleId) return;
       void open(current, { quality, audioId, subtitleId, subtitleMode, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+    },
+    openDirect(reader, getTarget) {
+      // The room owns the connection. Reopening the decoder keeps the same reader.
+      return open(null, { localFile: { reader }, quality: 'direct', startAt: getTarget(), getTarget });
     },
     openLocalFile(file, getTarget) {
       localFile = file || null;

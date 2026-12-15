@@ -80,7 +80,7 @@ export function stageAssets() {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
 
-  for (const name of ['index.html', 'boot.js', 'startup.js', 'app.js', 'plex.js', 'player.js', 'room.js', 'style.css', '_headers']) {
+  for (const name of ['index.html', 'boot.js', 'startup.js', 'app.js', 'plex.js', 'player.js', 'room.js', 'direct.js', 'style.css', '_headers']) {
     copy(join(root, 'web', name), join(out, name));
   }
   // Only ship the first paint's icons in the public lobby. The watch app
@@ -160,7 +160,7 @@ export function stageAssets() {
   mkdirSync(join(out, 'styles'), { recursive: true });
   writeFileSync(join(out, 'styles', 'uburoom.css'), cssBundle);
 
-  for (const rel of ['playback-policy.mjs', 'icons-data.mjs', 'room-protocol.mjs', 'library-progress.mjs', 'library-cards.mjs', 'upload-index.mjs', 'sync']) {
+  for (const rel of ['playback-policy.mjs', 'icons-data.mjs', 'room-protocol.mjs', 'library-progress.mjs', 'library-cards.mjs', 'upload-index.mjs', 'ubumfa.mjs', 'direct-cache.mjs', 'direct-diagnostics.mjs', 'direct-integrity.mjs', 'direct-file.mjs', 'direct-swarm.mjs', 'sync']) {
     copy(join(upShared, rel), join(out, 'shared', rel));
   }
 

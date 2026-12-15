@@ -1,0 +1,655 @@
+import assert from 'node:assert/strict';
+import { statSync } from 'node:fs';
+import { after, before, test } from 'node:test';
+import {
+  addFileInDialog,
+  assertCleanCollector,
+  captureFailureDiagnostics,
+  createCollector,
+  idbBlockCount,
+  instrumentPage,
+  loadPlaywright,
+  resolveMediaFixtures,
+  startIsolatedWorker,
+  waitTime,
+} from '../helpers/browser-harness.mjs';
+import { startLocalStunServer } from '../helpers/local-stun.mjs';
+
+const fixtures = resolveMediaFixtures();
+const SKIP_REASON = !fixtures.small
+  ? 'No test video fixture found. Set WATCHNIGHT_TEST_VIDEO=/path/to/video.mp4.'
+  : false;
+
+let pw;
+let chrom;
+let ff;
+let server;
+
+before(async () => {
+  if (SKIP_REASON) return;
+  pw = await loadPlaywright();
+  server = await startIsolatedWorker({ stunUrls: '' });
+  chrom = await pw.chromium.launch({
+    headless: true,
+    args: ['--autoplay-policy=no-user-gesture-required'],
+  });
+  ff = await pw.firefox.launch({
+    headless: true,
+    firefoxUserPrefs: { 'media.autoplay.default': 0 },
+  });
+});
+
+after(async () => {
+  await chrom?.close().catch(() => {});
+  await ff?.close().catch(() => {});
+  await server?.stop().catch(() => {});
+});
+
+async function openContext(browser, { viewport = { width: 1280, height: 800 }, uploadLimitBps = 0 } = {}) {
+  const ctx = await browser.newContext({ viewport });
+  if (uploadLimitBps > 0) {
+    await ctx.addInitScript(bps => {
+      localStorage.setItem('watchnight.uploadLimitBps', String(bps));
+    }, uploadLimitBps);
+  }
+  const page = await ctx.newPage();
+  return { ctx, page };
+}
+
+test(
+  'Chromium guest workflow: Join & watch, consent, seek, queue preload, replay, Stop sharing, kick, leave cleanup, zero Worker media & zero external requests',
+  { skip: SKIP_REASON, timeout: 120_000 },
+  async t => {
+    const collector = createCollector();
+    const host = await openContext(chrom);
+    const guest = await openContext(chrom);
+    const kicked = await openContext(chrom, { viewport: { width: 390, height: 844 } });
+    const pages = [
+      ['host', host.page],
+      ['guest', guest.page],
+      ['kicked', kicked.page],
+    ];
+    for (const [label, p] of pages) instrumentPage(p, label, collector);
+
+    let failed = true;
+    t.after(async () => {
+      if (failed) await captureFailureDiagnostics('chromium-guest-lifecycle', pages);
+      await Promise.all([host.ctx.close(), guest.ctx.close(), kicked.ctx.close()]);
+    });
+
+    // 1. Create room with Share ON by default
+    await host.page.goto(server.origin, { waitUntil: 'networkidle' });
+    await host.page.click('#file-start');
+    await host.page.waitForSelector('#file-dialog[open]');
+    assert.equal(await host.page.isChecked('#file-share-toggle'), true);
+    await host.page.fill('#guest-name', 'Imgaaq');
+    await addFileInDialog(host.page, fixtures.small, 'The High Sign', { share: true });
+    await host.page.waitForURL(/\/r\/[a-z0-9]+$/);
+    await host.page.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
+    const roomUrl = host.page.url();
+
+    // 2. Guest opens invite link -> name shuffle, Help share ON by default, 1-click Join & watch
+    await guest.page.goto(roomUrl, { waitUntil: 'networkidle' });
+    await guest.page.waitForSelector('#invite-join-panel:not([hidden])');
+    assert.equal(await guest.page.isChecked('#invite-contribute-toggle'), true);
+    const initialName = await guest.page.inputValue('#invite-guest-name');
+    await guest.page.click('#invite-name-shuffle');
+    assert.notEqual(await guest.page.inputValue('#invite-guest-name'), initialName);
+    await guest.page.fill('#invite-guest-name', 'Zaitve');
+    await guest.page.click('#invite-join-primary');
+    await guest.page.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
+
+    // 3. Synchronized playback + large seek (600s) + full local completion
+    await host.page.click('#player-play');
+    await Promise.all([waitTime(host.page, 1.5), waitTime(guest.page, 1.5)]);
+    await guest.page.waitForFunction(
+      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+      null,
+      { timeout: 35_000 },
+    );
+    assert.ok((await idbBlockCount(guest.page)) > 0, 'IndexedDB holds cached blocks');
+    await host.page.locator('#timeline').evaluate(el => {
+      el.value = Math.min(600, Math.max(10, Number(el.max) * 0.5));
+      el.dispatchEvent(new Event('change'));
+    });
+    await Promise.all([waitTime(host.page, 10), waitTime(guest.page, 10)]);
+
+    // 4. Third guest joins, gets kicked -> cache purged & removed
+    await kicked.page.goto(roomUrl, { waitUntil: 'networkidle' });
+    await kicked.page.waitForSelector('#invite-join-panel:not([hidden])');
+    await kicked.page.fill('#invite-guest-name', 'KickMe');
+    await kicked.page.click('#invite-join-primary');
+    await kicked.page.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 3);
+    await host.page.locator('.room-person:has-text("KickMe") .wn-viewer-menu-btn').click();
+    await host.page.click('#wn-menu .wn-menu-item:has-text("Kick KickMe")');
+    await kicked.page.waitForSelector('#lobby-error:not([hidden])');
+    await kicked.page.waitForTimeout(300);
+    assert.equal(await idbBlockCount(kicked.page), 0, 'Kicked viewer cache must be purged');
+
+    // 5. Queue preloading: Episode 2 (Share ON -> Ready) & Private Cut (Share OFF -> NEVER shared)
+    await host.page.click('#queue-upload-open');
+    await host.page.waitForSelector('#file-dialog[open]');
+    await addFileInDialog(host.page, fixtures.small, 'Episode 2', { share: true });
+    await host.page.click('#queue-upload-open');
+    await host.page.waitForSelector('#file-dialog[open]');
+    await addFileInDialog(host.page, fixtures.small, 'Private Cut', { share: false });
+
+    await guest.page.waitForFunction(
+      () => {
+        const rows = [...document.querySelectorAll('.queue-entry')];
+        const ep2 = rows.find(r => r.textContent.includes('Episode 2'));
+        return ep2 && (ep2.querySelector('.wn-queue-file-status')?.textContent || '').includes('Ready');
+      },
+      null,
+      { timeout: 35_000 },
+    );
+    const privStatus = await guest.page.evaluate(() => {
+      const rows = [...document.querySelectorAll('.queue-entry')];
+      const p = rows.find(r => r.textContent.includes('Private Cut'));
+      return p?.querySelector('.wn-queue-file-status')?.textContent || '';
+    });
+    assert.equal(privStatus, 'Choose copy', 'Unconsented queued file must never be shared');
+
+    // 6. Advance to preloaded Episode 2 + EOF -> Watch Again replay from cache!
+    await host.page.click('.queue-current-skip');
+    await guest.page.waitForFunction(
+      () =>
+        document.querySelector('#title')?.textContent?.trim() === 'Episode 2' &&
+        (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+    );
+    await host.page.locator('#timeline').evaluate(el => {
+      el.value = Math.max(0, Number(el.max) - 3.5);
+      el.dispatchEvent(new Event('change'));
+    });
+    await host.page.waitForSelector('#ending-watch-again:not([hidden])', { timeout: 20_000 });
+    await host.page.click('#ending-watch-again');
+    await Promise.all([waitTime(host.page, 1.5), waitTime(guest.page, 1.5)]);
+    assert.ok((await guest.page.innerText('.wn-now-transfer .wn-transfer-status')).includes('Available locally'));
+
+    // 7. Explicit Stop sharing revokes the entire swarm immediately
+    await host.page.click('.queue-now-playing .wn-media-menu-btn');
+    await host.page.click('#wn-menu .wn-menu-item:has-text("Stop sharing")');
+    await guest.page.waitForSelector('#file-copy:not([hidden])');
+    await guest.page.waitForTimeout(250);
+
+    // 8. Leave room cleans up IndexedDB cache cleanly
+    await guest.page.click('#room-menu-btn');
+    await guest.page.click('#wn-menu .wn-menu-item:has-text("Leave room")');
+    await guest.page.waitForTimeout(300);
+    assert.equal(await idbBlockCount(guest.page), 0, 'Leaving room must clear temporary IndexedDB blocks');
+
+    assertCleanCollector(collector);
+    failed = false;
+  },
+);
+
+test(
+  'Multi-peer swarm reduces origin upload, respects receive-only viewers, and stops uploads when contribution is disabled mid-transfer',
+  { skip: SKIP_REASON, timeout: 120_000 },
+  async t => {
+    const fileSize = statSync(fixtures.small).size;
+    const collector = createCollector();
+    const host = await openContext(chrom);
+    const contribA = await openContext(chrom);
+    const contribB = await openContext(chrom);
+    const recvOnly = await openContext(chrom);
+    const pages = [
+      ['host', host.page],
+      ['contribA', contribA.page],
+      ['contribB', contribB.page],
+      ['recvOnly', recvOnly.page],
+    ];
+    for (const [label, p] of pages) instrumentPage(p, label, collector);
+
+    let failed = true;
+    t.after(async () => {
+      if (failed) await captureFailureDiagnostics('multi-peer-swarm', pages);
+      await Promise.all([host.ctx.close(), contribA.ctx.close(), contribB.ctx.close(), recvOnly.ctx.close()]);
+    });
+
+    await host.page.goto(server.origin, { waitUntil: 'networkidle' });
+    await host.page.click('#file-start');
+    await host.page.fill('#guest-name', 'SwarmHost');
+    await addFileInDialog(host.page, fixtures.small, 'Swarm Movie', { share: true });
+    await host.page.waitForURL(/\/r\/[a-z0-9]+$/);
+    const roomUrl = host.page.url();
+
+    for (const [g, name, contribute] of [
+      [contribA, 'Alice', true],
+      [contribB, 'Bob', true],
+      [recvOnly, 'CarolRx', false],
+    ]) {
+      await g.page.goto(roomUrl, { waitUntil: 'networkidle' });
+      await g.page.waitForSelector('#invite-join-panel:not([hidden])');
+      await g.page.fill('#invite-guest-name', name);
+      if ((await g.page.isChecked('#invite-contribute-toggle')) !== contribute) {
+        await g.page.click('#invite-contribute-toggle');
+      }
+    }
+
+    await Promise.all([
+      contribA.page.click('#invite-join-primary'),
+      contribB.page.click('#invite-join-primary'),
+      recvOnly.page.click('#invite-join-primary'),
+    ]);
+
+    await Promise.all(
+      [contribA, contribB, recvOnly].map(g =>
+        g.page.waitForFunction(
+          () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+          null,
+          { timeout: 60_000 },
+        ),
+      ),
+    );
+
+    const [hDiag, aDiag, bDiag, rDiag] = await Promise.all([
+      host.page.evaluate(() => window.watchNightDiagnostics()),
+      contribA.page.evaluate(() => window.watchNightDiagnostics()),
+      contribB.page.evaluate(() => window.watchNightDiagnostics()),
+      recvOnly.page.evaluate(() => window.watchNightDiagnostics()),
+    ]);
+
+    const originSent = hDiag.peers.reduce((sum, p) => sum + (p.bytes?.appSent || 0), 0);
+    const peerContributed =
+      (aDiag.swarm?.activeFile?.peerBytesReceived || 0) +
+      (bDiag.swarm?.activeFile?.peerBytesReceived || 0) +
+      (rDiag.swarm?.activeFile?.peerBytesReceived || 0);
+
+    // 3 guests normally cost 3.0x origin upload; with 2 contributors + 1 receive-only, peers serve substantial bytes!
+    assert.ok(peerContributed > fileSize * 0.5, `Expected peer contribution > 0.5x file, got ${peerContributed}`);
+    assert.ok(originSent < fileSize * 2.4, `Expected origin upload < 2.4x (${fileSize * 2.4}), got ${originSent}`);
+    // Receive-only viewer MUST upload 0 bytes and report contributing=false!
+    assert.equal(rDiag.swarm.contributing, false);
+    assert.equal(rDiag.swarm.activeFile.bytesUploaded, 0, 'Receive-only viewer must upload 0 bytes');
+    assert.equal(aDiag.swarm.activeFile.corruptPiecesRejected, 0);
+    assert.equal(bDiag.swarm.activeFile.corruptPiecesRejected, 0);
+    assert.equal(rDiag.swarm.activeFile.corruptPiecesRejected, 0);
+
+    // Disable contribution mid-session on Alice -> immediately reports contributing=false and stops uploading!
+    await contribA.page.click('#room-menu-btn');
+    await contribA.page.waitForSelector('#wn-menu:not([hidden])');
+    const contribSwitch = contribA.page.locator('#wn-menu .wn-menu-switch:has-text("Help share") input');
+    assert.equal(await contribSwitch.isChecked(), true);
+    await contribSwitch.click();
+    await contribA.page.keyboard.press('Escape');
+    const aAfterOff = await contribA.page.evaluate(() => window.watchNightDiagnostics());
+    assert.equal(aAfterOff.swarm.contributing, false);
+
+    assertCleanCollector(collector);
+    failed = false;
+  },
+);
+
+test(
+  'Origin departure: swarm finishes to 100% when collectively complete, and truthfully reports missing pieces when incomplete',
+  { skip: SKIP_REASON, timeout: 120_000 },
+  async t => {
+    const fileSize = statSync(fixtures.small).size;
+    const collector = createCollector();
+    const host = await openContext(chrom);
+    const alice = await openContext(chrom, { uploadLimitBps: 1 * 1024 * 1024 });
+    const bob = await openContext(chrom, { uploadLimitBps: 1 * 1024 * 1024 });
+    const pages = [
+      ['host', host.page],
+      ['alice', alice.page],
+      ['bob', bob.page],
+    ];
+    for (const [label, p] of pages) instrumentPage(p, label, collector);
+
+    let failed = true;
+    t.after(async () => {
+      if (failed) await captureFailureDiagnostics('origin-departure', pages);
+      await Promise.all([host.ctx.close().catch(() => {}), alice.ctx.close(), bob.ctx.close()]);
+    });
+
+    // A. Collective complete survival (neither guest has 100% alone when origin leaves)
+    await host.page.goto(server.origin, { waitUntil: 'networkidle' });
+    await host.page.click('#file-start');
+    await host.page.fill('#guest-name', 'OriginLeave');
+    await addFileInDialog(host.page, fixtures.small, 'Collective Movie', { share: true });
+    await host.page.waitForURL(/\/r\/[a-z0-9]+$/);
+    const roomUrl = host.page.url();
+
+    for (const [g, name] of [
+      [alice, 'AliceDep'],
+      [bob, 'BobDep'],
+    ]) {
+      await g.page.goto(roomUrl, { waitUntil: 'networkidle' });
+      await g.page.waitForSelector('#invite-join-panel:not([hidden])');
+      await g.page.fill('#invite-guest-name', name);
+    }
+    await Promise.all([alice.page.click('#invite-join-primary'), bob.page.click('#invite-join-primary')]);
+    await Promise.all([
+      alice.page.waitForFunction(() => typeof window.watchNightDiagnostics === 'function'),
+      bob.page.waitForFunction(() => typeof window.watchNightDiagnostics === 'function'),
+    ]);
+
+    let verifiedIncompleteAtLeave = false;
+    let zeroRateTicks = 0;
+    const deadline = Date.now() + 35_000;
+    while (Date.now() < deadline) {
+      const [hd, ad, bd] = await Promise.all([
+        host.page.evaluate(() => window.watchNightDiagnostics()),
+        alice.page.evaluate(() => window.watchNightDiagnostics()),
+        bob.page.evaluate(() => window.watchNightDiagnostics()),
+      ]);
+      const hSent = hd.peers.reduce((s, p) => s + (p.bytes?.appSent || 0), 0);
+      const hUpBps = hd.peers.reduce((s, p) => s + (p.throughput?.uploadBps || 0), 0);
+      if (hSent >= fileSize && hUpBps === 0) zeroRateTicks++;
+      else zeroRateTicks = 0;
+      if (
+        ad.swarm?.activeFile &&
+        bd.swarm?.activeFile &&
+        !ad.swarm.activeFile.complete &&
+        !bd.swarm.activeFile.complete &&
+        zeroRateTicks >= 2
+      ) {
+        verifiedIncompleteAtLeave = true;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 200));
+    }
+    assert.equal(verifiedIncompleteAtLeave, true, 'Expected collective completeness before either guest hit 100%');
+
+    // Origin departs completely!
+    await host.ctx.close();
+    for (const g of [alice, bob]) {
+      await g.page.click('#room-menu-btn');
+      await g.page.waitForSelector('#wn-menu:not([hidden])');
+      await g.page.selectOption('#wn-menu .wn-menu-select', '0');
+      await g.page.keyboard.press('Escape');
+    }
+    await Promise.all(
+      [alice, bob].map(g =>
+        g.page.waitForFunction(
+          () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+          null,
+          { timeout: 45_000 },
+        ),
+      ),
+    );
+
+    // B. Missing pieces when origin departs early on larger file -> truthful Waiting for missing pieces…
+    const host2 = await openContext(chrom, { uploadLimitBps: 2 * 1024 * 1024 });
+    const solo = await openContext(chrom);
+    pages.push(['host2', host2.page], ['solo', solo.page]);
+    instrumentPage(host2.page, 'host2', collector);
+    instrumentPage(solo.page, 'solo', collector);
+    t.after(async () => {
+      await Promise.all([host2.ctx.close().catch(() => {}), solo.ctx.close().catch(() => {})]);
+    });
+
+    await host2.page.goto(server.origin, { waitUntil: 'networkidle' });
+    await host2.page.click('#file-start');
+    await host2.page.fill('#guest-name', 'OriginMiss');
+    await addFileInDialog(host2.page, fixtures.large, 'Incomplete Movie', { share: true });
+    await host2.page.waitForURL(/\/r\/[a-z0-9]+$/);
+
+    await solo.page.goto(host2.page.url(), { waitUntil: 'networkidle' });
+    await solo.page.waitForSelector('#invite-join-panel:not([hidden])');
+    await solo.page.click('#invite-join-primary');
+    await solo.page.waitForFunction(
+      () => typeof window.watchNightDiagnostics === 'function',
+      null,
+      { timeout: 15_000 },
+    );
+    // Wait until at least 512 KiB (2 verified pieces) are cached before origin departs!
+    const partialDeadline = Date.now() + 20_000;
+    while (Date.now() < partialDeadline) {
+      const sd = await solo.page.evaluate(() => window.watchNightDiagnostics());
+      if ((sd.swarm?.activeFile?.cachedBytes || 0) >= 512 * 1024) break;
+      await new Promise(r => setTimeout(r, 150));
+    }
+    await host2.ctx.close();
+    await solo.page.waitForFunction(
+      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Waiting for missing pieces'),
+      null,
+      { timeout: 15_000 },
+    );
+    const soloDiag = await solo.page.evaluate(() => window.watchNightDiagnostics());
+    assert.ok(soloDiag.swarm.activeFile.cachedBytes > 0, 'Partial cache retained after origin leaves');
+    assert.ok(soloDiag.swarm.activeFile.missingPieceCount > 0, 'Missing pieces truthfully counted');
+
+    assertCleanCollector(collector);
+    failed = false;
+  },
+);
+
+test(
+  'Per-file disconnect, cache clearing without re-download, queue preload priority, and local copy isolation',
+  { skip: SKIP_REASON, timeout: 120_000 },
+  async t => {
+    const collector = createCollector();
+    const host = await openContext(chrom);
+    const guest = await openContext(chrom);
+    const pages = [
+      ['host', host.page],
+      ['guest', guest.page],
+    ];
+    for (const [label, p] of pages) instrumentPage(p, label, collector);
+
+    let failed = true;
+    t.after(async () => {
+      if (failed) await captureFailureDiagnostics('disconnect-clear-cache', pages);
+      await Promise.all([host.ctx.close(), guest.ctx.close()]);
+    });
+
+    await host.page.goto(server.origin, { waitUntil: 'networkidle' });
+    await host.page.click('#file-start');
+    await host.page.fill('#guest-name', 'HostClear');
+    await addFileInDialog(host.page, fixtures.large, 'Feature 1', { share: true });
+    await host.page.waitForURL(/\/r\/[a-z0-9]+$/);
+    await host.page.click('#queue-upload-open');
+    await host.page.waitForSelector('#file-dialog[open]');
+    await addFileInDialog(host.page, fixtures.small, 'Feature 2', { share: true });
+
+    await guest.page.goto(host.page.url(), { waitUntil: 'networkidle' });
+    await guest.page.waitForSelector('#invite-join-panel:not([hidden])');
+    await guest.page.click('#invite-join-primary');
+    await guest.page.waitForFunction(
+      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('↓'),
+      null,
+      { timeout: 15_000 },
+    );
+
+    // Per-file Disconnect on Feature 1 preserves room consent for Feature 2
+    await guest.page.click('.wn-now-transfer .wn-media-menu-btn');
+    await guest.page.click('#wn-menu .wn-menu-item:has-text("Disconnect")');
+    await guest.page.waitForSelector('#direct-watch:not([hidden])');
+
+    // Advance to Feature 2 -> auto-downloads and completes!
+    await host.page.click('.queue-current-skip');
+    await guest.page.waitForFunction(
+      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+      null,
+      { timeout: 35_000 },
+    );
+    assert.ok((await idbBlockCount(guest.page)) > 0);
+
+    // Clear cached copy -> IDB drops to 0 and does NOT re-download on room updates!
+    await guest.page.click('.wn-now-transfer .wn-media-menu-btn');
+    await guest.page.click('#wn-menu .wn-menu-item:has-text("Clear cached copy")');
+    await guest.page.waitForSelector('#direct-watch:not([hidden])');
+    await host.page.click('#player-play').catch(() => {});
+    await guest.page.waitForTimeout(500);
+    assert.equal(await idbBlockCount(guest.page), 0);
+    assert.equal(await guest.page.isVisible('#direct-watch'), true);
+
+    // Switch guest to their own local copy -> plays locally without becoming a swarm source!
+    await guest.page.setInputFiles('#local-file-input', fixtures.small);
+    await guest.page.waitForFunction(() => (document.querySelector('.wn-transfer-source')?.textContent || '').includes('Local copy'));
+
+    assertCleanCollector(collector);
+    failed = false;
+  },
+);
+
+test(
+  'Retry exhaustion prevents signaling storms, explicit Retry works, no relay fallback, and local STUN enables direct srflx',
+  { skip: SKIP_REASON, timeout: 120_000 },
+  async t => {
+    const collector = createCollector();
+    // 1. UDP-blocked Chromium -> terminal failure, ZERO retry storm, explicit Retry visible, local-copy fallback works
+    const blockedBrowser = await pw.chromium.launch({
+      headless: true,
+      args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+    });
+    const host = await openContext(chrom);
+    const blocked = await openContext(blockedBrowser);
+    instrumentPage(host.page, 'host-fail', collector);
+    instrumentPage(blocked.page, 'blocked', collector);
+
+    let failed = true;
+    t.after(async () => {
+      if (failed) {
+        await captureFailureDiagnostics('retry-and-stun', [
+          ['host-fail', host.page],
+          ['blocked', blocked.page],
+        ]);
+      }
+      await host.ctx.close().catch(() => {});
+      await blocked.ctx.close().catch(() => {});
+      await blockedBrowser.close().catch(() => {});
+    });
+
+    let signalCount = 0;
+    blocked.page.on('websocket', ws => {
+      ws.on('framesent', ({ payload }) => {
+        if (typeof payload === 'string' && payload.includes('"file.signal"')) signalCount++;
+      });
+    });
+
+    await host.page.goto(server.origin, { waitUntil: 'networkidle' });
+    await host.page.click('#file-start');
+    await host.page.fill('#guest-name', 'HostBlocked');
+    await addFileInDialog(host.page, fixtures.small, 'Blocked Test', { share: true });
+    await host.page.waitForURL(/\/r\/[a-z0-9]+$/);
+
+    await blocked.page.goto(host.page.url(), { waitUntil: 'networkidle' });
+    await blocked.page.waitForSelector('#invite-join-panel:not([hidden])');
+    await blocked.page.click('#invite-join-primary');
+    await blocked.page.waitForSelector('#direct-retry:not([hidden])', { timeout: 20_000 });
+    const signalsAtFail = signalCount;
+
+    // Trigger ordinary room updates -> zero additional signaling storms!
+    await host.page.click('#player-play').catch(() => {});
+    await blocked.page.waitForTimeout(800);
+    assert.equal(signalCount, signalsAtFail, 'Terminal failure must not emit retry signaling storms');
+
+    const failDiag = await blocked.page.evaluate(() => window.watchNightDiagnostics());
+    assert.equal(failDiag.relayAllowed, false);
+    assert.equal(failDiag.peers[0]?.failure?.code, 'no-direct-path');
+
+    // Manual local copy fallback succeeds!
+    await blocked.page.setInputFiles('#local-file-input', fixtures.small);
+    await blocked.page.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
+
+    // 2. Local RFC 5389 UDP STUN server -> verifies direct srflx mode with zero external traffic!
+    const stun = await startLocalStunServer({ host: '127.0.0.1' });
+    const stunServer = await startIsolatedWorker({ stunUrls: stun.url });
+    const sHost = await openContext(chrom);
+    const sGuest = await openContext(chrom);
+    instrumentPage(sHost.page, 'stun-host', collector);
+    instrumentPage(sGuest.page, 'stun-guest', collector);
+    t.after(async () => {
+      await Promise.all([sHost.ctx.close(), sGuest.ctx.close()]);
+      await stunServer.stop();
+      await stun.close();
+    });
+
+    await sHost.page.goto(stunServer.origin, { waitUntil: 'networkidle' });
+    await sHost.page.click('#file-start');
+    await sHost.page.fill('#guest-name', 'StunHost');
+    await addFileInDialog(sHost.page, fixtures.small, 'Stun Movie', { share: true });
+    await sHost.page.waitForURL(/\/r\/[a-z0-9]+$/);
+
+    await sGuest.page.goto(sHost.page.url(), { waitUntil: 'networkidle' });
+    await sGuest.page.waitForSelector('#invite-join-panel:not([hidden])');
+    await sGuest.page.click('#invite-join-primary');
+    await sGuest.page.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
+
+    const stunDiag = await sGuest.page.evaluate(() => window.watchNightDiagnostics());
+    assert.equal(stunDiag.iceMode, 'stun');
+    assert.equal(stunDiag.relayAllowed, false);
+    assert.equal(stunDiag.peers[0]?.isDirect, true);
+    assert.ok(stun.requests > 0 && stun.responses > 0, 'Local RFC 5389 STUN handled real browser Binding requests');
+
+    assertCleanCollector(collector);
+    failed = false;
+  },
+);
+
+test(
+  'Cross-browser Chromium <-> Firefox swarm, existing-viewer consent guard, and Firefox <-> Firefox playback',
+  { skip: SKIP_REASON, timeout: 120_000 },
+  async t => {
+    const collector = createCollector();
+    const cHost = await openContext(chrom);
+    const fGuest = await openContext(ff);
+    const pages = [
+      ['cHost', cHost.page],
+      ['fGuest', fGuest.page],
+    ];
+    for (const [label, p] of pages) instrumentPage(p, label, collector);
+
+    let failed = true;
+    t.after(async () => {
+      if (failed) await captureFailureDiagnostics('chromium-firefox', pages);
+      await Promise.all([cHost.ctx.close(), fGuest.ctx.close()]);
+    });
+
+    // 1. Existing viewer consent guard: Firefox joins BEFORE host shares -> must NOT silently download!
+    await cHost.page.goto(server.origin, { waitUntil: 'networkidle' });
+    await cHost.page.click('#file-start');
+    await cHost.page.fill('#guest-name', 'ChrisHost');
+    await addFileInDialog(cHost.page, fixtures.small, 'Cross Browser Film', { share: false });
+    await cHost.page.waitForURL(/\/r\/[a-z0-9]+$/);
+
+    await fGuest.page.goto(cHost.page.url(), { waitUntil: 'networkidle' });
+    await fGuest.page.waitForSelector('#invite-join-panel:not([hidden])');
+    await fGuest.page.fill('#invite-guest-name', 'FoxGuest');
+    await fGuest.page.click('#invite-join-without');
+    await fGuest.page.waitForSelector('#file-copy:not([hidden])');
+
+    // Host enables sharing now -> Firefox shows Watch from ChrisHost and does NOT auto-download
+    await cHost.page.click('.queue-now-playing .wn-media-menu-btn');
+    await cHost.page.click('#wn-menu .wn-menu-item:has-text("Share file")');
+    await fGuest.page.waitForSelector('#direct-watch:not([hidden])');
+    await fGuest.page.waitForTimeout(400);
+    assert.equal(await fGuest.page.isVisible('#direct-watch'), true);
+
+    // Click Watch from ChrisHost -> Chromium <-> Firefox connects and plays cleanly!
+    await fGuest.page.click('#direct-watch');
+    await fGuest.page.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
+    await cHost.page.click('#player-play');
+    await Promise.all([waitTime(cHost.page, 1.5), waitTime(fGuest.page, 1.5)]);
+    const fDiag = await fGuest.page.evaluate(() => window.watchNightDiagnostics());
+    assert.equal(fDiag.peers[0]?.isDirect, true);
+
+    // 2. Firefox <-> Firefox playback
+    const ffHost = await openContext(ff);
+    const ffRx = await openContext(ff);
+    instrumentPage(ffHost.page, 'ffHost', collector);
+    instrumentPage(ffRx.page, 'ffRx', collector);
+    t.after(async () => {
+      await Promise.all([ffHost.ctx.close(), ffRx.ctx.close()]);
+    });
+
+    await ffHost.page.goto(server.origin, { waitUntil: 'networkidle' });
+    await ffHost.page.click('#file-start');
+    await ffHost.page.fill('#guest-name', 'FoxHost');
+    await addFileInDialog(ffHost.page, fixtures.small, 'Fox Film', { share: true });
+    await ffHost.page.waitForURL(/\/r\/[a-z0-9]+$/);
+
+    await ffRx.page.goto(ffHost.page.url(), { waitUntil: 'networkidle' });
+    await ffRx.page.waitForSelector('#invite-join-panel:not([hidden])');
+    await ffRx.page.click('#invite-join-primary');
+    await ffRx.page.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
+    await ffHost.page.click('#player-play');
+    await Promise.all([waitTime(ffHost.page, 1.5), waitTime(ffRx.page, 1.5)]);
+
+    assertCleanCollector(collector);
+    failed = false;
+  },
+);

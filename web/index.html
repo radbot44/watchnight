@@ -150,13 +150,41 @@
                     <h1 id="lobby-heading" class="wn-lobby-heading">Watch Plex together</h1>
                   </div>
                   <p id="lobby-pitch" class="wn-lobby-pitch">Pick a movie or show, drop a link in chat, and watch in sync.</p>
+                  <div id="invite-join-panel" class="wn-invite-join" hidden>
+                    <div class="wn-invite-meta">
+                      <strong id="invite-file-title" class="wn-invite-file-title"></strong>
+                      <p id="invite-file-sub" class="wn-invite-file-sub"></p>
+                    </div>
+                    <div class="wn-invite-name-field">
+                      <label for="invite-guest-name">Your name</label>
+                      <div class="guest-name-row">
+                        <input id="invite-guest-name" type="text" maxlength="40" autocomplete="nickname" />
+                        <button id="invite-name-shuffle" class="quiet wn-shuffle-btn" type="button" aria-label="New random name"><!--icon:arrows-shuffle--><span>Shuffle</span></button>
+                      </div>
+                    </div>
+                    <div id="invite-contribute-row" class="wn-share-toggle-box wn-invite-contribute-box" hidden>
+                      <label class="wn-share-toggle-head">
+                        <span class="wn-share-toggle-label">Help share with this room</span>
+                        <input id="invite-contribute-toggle" type="checkbox" role="switch" class="watch-switch" checked />
+                      </label>
+                      <p class="hint">Uses your upload bandwidth while watching.</p>
+                    </div>
+                    <button id="invite-join-primary" class="primary wn-invite-primary" type="button">Join &amp; watch</button>
+                    <p id="invite-disclosure" class="hint wn-invite-disclosure" hidden></p>
+                    <div class="wn-invite-secondary-row">
+                      <button id="invite-use-copy" class="wn-text-link" type="button">Use my own copy</button>
+                      <button id="invite-join-without" class="wn-text-link" type="button" hidden>Join without a file</button>
+                    </div>
+                  </div>
                   <div class="wn-lobby-actions wn-lobby-actions-row">
                     <button id="plex-signin-btn" class="primary wn-signin-btn" type="button">
                       <img src="/assets/plex-icon.png" alt="" class="wn-plex-img" />
                       <span>Sign in with Plex</span>
                     </button>
                     <button id="create-room-btn" hidden class="primary wn-create-btn" type="button">Start a room</button>
-                    <form id="join-form" class="wn-join-row" hidden>
+                    <button id="file-start" type="button" class="quiet">Watch a file together</button>
+                    <a id="file-home" href="/">Back to WatchNight</a>
+                    <form id="join-form" class="wn-join-row">
                       <input id="join-input" aria-label="Room code or link" type="text" placeholder="Room code or link" autocomplete="off" />
                       <button class="quiet" type="submit">Join</button>
                     </form>
@@ -184,7 +212,7 @@
                         <line x1="601.9475" x2="753.8625" y1="743.0031" y2="743.0031" stroke="var(--secondary)" stroke-width="53.0061" stroke-linecap="butt" />
                       </svg>
                       <p>
-                        <strong>Friends without Plex?</strong> Run <a href="https://uburoom.com" target="_blank" rel="noopener noreferrer">uburoom</a> on your own machine so anyone can join without an account—plus YouTube, Jellyfin, local files, and Discord.
+                        <strong>Want to host your own server?</strong> Try <a href="https://uburoom.com" target="_blank" rel="noopener noreferrer">uburoom</a> for streaming, transcoding, and more.
                       </p>
                     </div>
                   </div>
@@ -201,7 +229,8 @@
                   for (const id of ['about-btn', 'account-pill', 'create-room-btn', 'join-form']) el(id).hidden = false;
                 } else if (/^\/r\/[a-z0-9]{6,16}\/?$/i.test(location.pathname)) {
                   document.getElementById('lobby-heading').textContent = 'Join the watch party';
-                  document.getElementById('lobby-pitch').textContent = 'Sign in with Plex to hop into this room and watch in sync.';
+                  document.getElementById('lobby-pitch').textContent = 'Join as a guest or sign in with Plex.';
+                  document.getElementById('file-start').textContent = 'Join as guest';
                 }
               </script>
               <div id="empty-stage" class="empty-stage">
@@ -216,8 +245,19 @@
                 <p id="empty-hint" class="empty-hint">Pick a movie or episode from Media below to start watching together.</p>
                 <div class="empty-actions">
                   <button id="empty-browse" class="empty-browse primary" type="button"><!--icon:clapperboard--><span>Browse media</span></button>
+                  <button id="direct-watch" class="primary" type="button" hidden>Watch from sender</button>
+                  <button id="direct-retry" class="primary" type="button" hidden>Retry</button>
+                  <button id="file-copy" class="primary" type="button" hidden>Use my own copy</button>
                   <button id="empty-share" class="empty-share quiet" type="button"><!--icon:share--><span>Invite</span></button>
                 </div>
+                <div id="empty-contribute-row" class="wn-empty-contribute" hidden>
+                  <label class="wn-share-toggle-head">
+                    <span class="wn-share-toggle-label">Help share with this room</span>
+                    <input id="empty-contribute-toggle" type="checkbox" role="switch" class="watch-switch watch-switch-small" checked />
+                  </label>
+                  <p class="hint">Uses your upload bandwidth while watching.</p>
+                </div>
+                <p id="empty-disclosure" class="hint wn-empty-disclosure" hidden></p>
               </div>
               <section id="ending-stage" class="ending-stage" aria-label="Playback ended" hidden></section>
 
@@ -531,6 +571,16 @@
                       <h3>Source</h3>
                       <p id="media-information" class="hint"></p>
                       <p id="delivery-information" class="hint"></p>
+                      <details id="direct-diagnostics-details" class="wn-diag-details" hidden>
+                        <summary>Connection details</summary>
+                        <div class="wn-diag-body">
+                          <div id="direct-diagnostics-list" class="wn-diag-list"></div>
+                          <div class="wn-diag-actions">
+                            <button id="direct-diagnostics-refresh" type="button" class="quiet">Refresh</button>
+                            <button id="direct-diagnostics-copy" type="button" class="quiet">Copy diagnostics</button>
+                          </div>
+                        </div>
+                      </details>
                     </section>
                   </div>
                 </div>
@@ -576,8 +626,8 @@
               </h2>
               <span id="room-people-open" class="room-viewer-count"></span>
               <div class="room-header-actions watch-control-group watch-header-actions">
-                <button id="room-copy" class="icon-button" type="button" aria-label="Copy invite link" title="Copy invite link"></button>
-                <button id="room-share" class="quiet watch-control" type="button" aria-label="Share room" title="Share room"></button>
+                <button id="room-invite" class="quiet watch-control wn-invite-btn" type="button" aria-label="Invite" aria-haspopup="menu" aria-expanded="false"></button>
+                <button id="room-menu-btn" class="icon-button wn-room-menu-btn" type="button" aria-label="Room options" title="Room options" aria-haspopup="menu" aria-expanded="false"></button>
               </div>
             </header>
             <div id="options-content" class="options-content">
@@ -588,15 +638,6 @@
                   </div>
                 </section>
               </div>
-              <div class="current-room-bar below-video room-bar watch-control-group" id="room-bar">
-                <div id="all-hosts-row" class="watch-switch-pill wn-all-hosts" hidden>
-                  <label class="watch-switch-pill-body">
-                    <span class="watch-switch-pill-label">Everyone can control</span>
-                    <input id="all-hosts-switch" type="checkbox" role="switch" class="watch-switch watch-switch-small" checked />
-                  </label>
-                </div>
-                <button id="close-room" class="quiet watch-control watch-control-responsive" type="button" aria-label="Leave room" title="Leave room"></button>
-              </div>
             </div>
           </section>
 
@@ -606,6 +647,47 @@
         </div>
       </section>
 
+      <div id="wn-menu" class="wn-menu" role="menu" hidden></div>
+      <dialog id="file-dialog" class="watch-dialog dialog-small" aria-labelledby="file-heading">
+        <form id="file-form">
+          <h2 id="file-heading">Watch a file together</h2>
+          <div id="guest-label">
+            <label for="guest-name">Your name</label>
+            <div class="guest-name-row">
+              <input id="guest-name" type="text" maxlength="40" autocomplete="nickname" />
+              <button id="guest-name-roll" class="icon-button" type="button"></button>
+            </div>
+          </div>
+          <div id="file-fields">
+            <div class="wn-file-picker-field">
+              <span id="file-label" class="wn-field-label">Video file</span>
+              <input id="movie-file" type="file" accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*" class="wn-sr-file-input" />
+              <button type="button" id="file-pick-btn" class="quiet wn-file-pick-btn">Choose video file…</button>
+              <div id="file-selected-summary" class="wn-file-summary" hidden>
+                <span id="file-selected-name" class="wn-file-summary-name"></span>
+                <span id="file-selected-size" class="wn-file-summary-size"></span>
+                <button type="button" id="file-change-btn" class="wn-inline-action">Change</button>
+              </div>
+            </div>
+            <label id="movie-label">Title shared with the room
+              <input id="movie-title" type="text" maxlength="180" placeholder="Movie" />
+            </label>
+            <div id="file-share-row" class="wn-share-toggle-box" hidden>
+              <label class="wn-share-toggle-head">
+                <span class="wn-share-toggle-label">Share with room</span>
+                <input id="file-share-toggle" type="checkbox" role="switch" class="watch-switch" checked />
+              </label>
+              <p id="file-share-hint" class="hint">People in this room can download and share pieces of this file with each other.</p>
+            </div>
+            <p id="file-copy-hint" class="hint" hidden>Use the same cut. Your copy stays on this device unless you choose to share it.</p>
+          </div>
+          <p id="file-error" class="wn-error-line" role="alert" hidden></p>
+          <div class="dialog-actions">
+            <button type="button" id="file-cancel" class="quiet">Cancel</button>
+            <button type="submit" id="file-submit" class="primary">Create room</button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="room-share-dialog" class="watch-dialog dialog-small" aria-labelledby="room-share-title">
         <header>
           <h2 id="room-share-title">Share room</h2>

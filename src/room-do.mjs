@@ -1,6 +1,8 @@
 import { endingState, historyReplayPlan } from '../upstream/uburoom/shared/queue-rules.mjs';
 import { queueExtension, queueWrite, restoreQueue } from './queue.mjs';
 import { DurableObject } from 'cloudflare:workers';
+import { sanitizeDirectIceServers, validDirectSdp } from '../upstream/uburoom/shared/direct-file.mjs';
+import { validOriginPublicKey } from '../upstream/uburoom/shared/direct-integrity.mjs';
 import {
   Policy,
   beginReadiness,
@@ -35,6 +37,21 @@ function safeStr(v, max = 240) {
   return SECRET_RE.test(s) ? '' : s;
 }
 
+const MAX_FILE_SIZE = 64 * 1024 * 1024 * 1024;
+function validFileSize(v) {
+  return Number.isSafeInteger(v) && v > 0 && v <= MAX_FILE_SIZE;
+}
+
+// A file title has no provider identifiers. Only the public label and clock
+// length cross the wire. Keep a stable title identity across replay.
+function fileTitle(raw, addedBy) {
+  const title = safeStr(raw.title, 180);
+  const durationMs = raw.durationMs;
+  if (!title || !Number.isInteger(durationMs) || durationMs < 1000 || durationMs > 86_400_000) return null;
+  const id = crypto.randomUUID().slice(0, 12);
+  return { id, fileId: id, title, durationMs, duration: durationMs / 1000, addedBy: safeStr(addedBy, 48) };
+}
+
 function sanitizeMedia(raw, addedBy) {
   if (!raw || typeof raw !== 'object') return null;
   const out = {};
@@ -62,8 +79,9 @@ function decorateQueueItem(item, extra = {}) {
   if (!item) return null;
   return {
     ...item,
-    mediaId: item.ratingKey,
+    mediaId: item.ratingKey || item.fileId,
     serverId: item.originMachineId,
+    ...(item.fileId ? { thumb: 'none' } : {}),
     ...extra,
   };
 }
@@ -83,6 +101,14 @@ export class RoomDurableObject extends DurableObject {
     this.clock = createServerClock();
     this.clockEpoch = crypto.randomUUID();
     this.sockets = new Map();
+    // These capabilities belong to a live socket, never to a saved viewer ID.
+    this.peerIds = new WeakMap();
+    this.contributing = new WeakMap();
+    this.shares = new Map();
+    // Optional STUN-only ICE config (disabled by default unless DIRECT_STUN_URLS is explicitly set).
+    // sanitizeDirectIceServers strictly rejects TURN/relay servers and credentials.
+    this.directIceServers = sanitizeDirectIceServers(env?.DIRECT_STUN_URLS);
+    this.allowServerReflexive = this.directIceServers.length > 0;
     this.heartbeatTimer = null;
     this.endingTimer = null;
     this.eofTimer = null;
@@ -396,7 +422,7 @@ export class RoomDurableObject extends DurableObject {
     return null;
   }
 
-  loadMediaInStep(room, media, startPosition = 0) {
+  loadMediaInStep(room, media, startPosition = 0, startPaused = false) {
     this.clearPendingEof();
     if (media) {
       room.ending = null;
@@ -416,13 +442,153 @@ export class RoomDurableObject extends DurableObject {
     room.pauseAt = undefined;
     room.state.paused = true;
     room.state.seekable = Boolean(media);
-    room.manualPaused = false;
+    room.manualPaused = startPaused;
     room.bufferingViewerId = undefined;
     room.initialGate = Boolean(media);
     room.initialViewers = new Set(room.viewers.keys());
     for (const v of room.viewers.values()) v.ready = false;
     if (media) beginReadiness(room, now);
     room.lastActivity = now;
+  }
+
+  livePeer(viewerId) {
+    const socket = this.sockets.get(viewerId);
+    const viewer = this.room?.viewers.get(viewerId);
+    if (!socket || !viewer || viewer.connected === false || socket.readyState !== 1) return;
+    const id = this.peerIds.get(socket);
+    if (viewer.actor?.peerId === id) return id;
+  }
+
+  isContributing(viewerId) {
+    const socket = this.sockets.get(viewerId);
+    if (!socket || !this.livePeer(viewerId)) return false;
+    return Boolean(this.contributing.get(socket));
+  }
+
+  livePeerCount() {
+    let n = 0;
+    for (const viewerId of this.sockets.keys()) {
+      if (this.livePeer(viewerId)) n++;
+    }
+    return n;
+  }
+
+  eligibleShareFileIds() {
+    const ids = new Set();
+    if (!this.room || this.room.closed) return ids;
+    if (this.room.media?.fileId) ids.add(this.room.media.fileId);
+    if (this.room.ending?.completed?.fileId) ids.add(this.room.ending.completed.fileId);
+    for (const item of this.room.queue || []) {
+      if (item?.fileId) ids.add(item.fileId);
+    }
+    return ids;
+  }
+
+  pruneShares() {
+    if (!this.room || this.room.closed) {
+      this.shares.clear();
+      return;
+    }
+    const eligible = this.eligibleShareFileIds();
+    const hasLiveViewers = this.livePeerCount() > 0;
+    for (const [fileId, share] of [...this.shares.entries()]) {
+      if (!eligible.has(fileId)) {
+        this.shares.delete(fileId);
+        continue;
+      }
+      const owner = this.room.viewers.get(share.viewerId);
+      const originUserId = share.originUserId || owner?.userId || '';
+      if (
+        (originUserId && this.kickedUsers.has(originUserId)) ||
+        (originUserId && !Policy.allowed(this.room, originUserId, 'chooseMedia'))
+      ) {
+        this.shares.delete(fileId);
+        continue;
+      }
+      const ownerLive = Boolean(owner && share.source && this.livePeer(share.viewerId) === share.source);
+      if (ownerLive) {
+        if (owner.name) share.originName = owner.name;
+        continue;
+      }
+      // Original sender disconnected: never retain a stale socket peerId.
+      share.source = '';
+      // Verified room-scoped swarm grants (with originKey) survive unexpected origin
+      // departure while authorized viewers remain in the room. Unverified direct-only
+      // shares cannot redistribute and end immediately when the origin departs.
+      if (!share.originKey || !hasLiveViewers) {
+        this.shares.delete(fileId);
+      }
+    }
+  }
+
+  shareDescriptor(share) {
+    if (!share) return null;
+    const owner = share.source ? this.room?.viewers.get(share.viewerId) : null;
+    return {
+      id: share.id,
+      fileId: share.fileId,
+      source: share.source || '',
+      sourceName: owner?.name || share.originName || 'Viewer',
+      originOnline: Boolean(share.source),
+      ...(share.originKey ? { originKey: share.originKey, swarm: true } : {}),
+      ...(share.size ? { size: share.size } : {}),
+    };
+  }
+
+  activeShare() {
+    this.pruneShares();
+    // End and replay both change mediaVersion. Only the same file keeps consent.
+    const item = this.room?.media ?? this.room?.ending?.completed;
+    return item?.fileId ? this.shares.get(item.fileId) || null : null;
+  }
+
+  shareById(shareId) {
+    if (typeof shareId !== 'string' || !shareId) return null;
+    this.pruneShares();
+    for (const share of this.shares.values()) {
+      if (share.id === shareId) return share;
+    }
+    return null;
+  }
+
+  broadcastRevoked(share) {
+    const payload = JSON.stringify({ type: 'file.revoked', shareId: share.id, fileId: share.fileId });
+    for (const ws of this.sockets.values()) {
+      try { ws.send(payload); } catch {}
+    }
+  }
+
+  forwardSignal(from, args) {
+    const share = this.shareById(args.shareId);
+    if (!share || !from || from === args.to ||
+        typeof args.pair !== 'string' || !/^[a-f0-9-]{36}$/.test(args.pair)) return false;
+    if (share.originKey) {
+      // Verified swarm share: any two live authorized peers in THIS room may signal.
+      if (args.kind !== 'close' &&
+          (!['offer', 'answer'].includes(args.kind) ||
+            !validDirectSdp(args.sdp, { allowServerReflexive: this.allowServerReflexive }))) {
+        return false;
+      }
+    } else {
+      // Legacy unverified direct-only share: signaling is strictly between origin and a receiver.
+      const sending = from === share.source;
+      if (!sending && args.to !== share.source) return false;
+      if (args.kind !== 'close' &&
+          (args.kind !== (sending ? 'answer' : 'offer') ||
+            !validDirectSdp(args.sdp, { allowServerReflexive: this.allowServerReflexive }))) {
+        return false;
+      }
+    }
+    for (const [viewerId, socket] of this.sockets) {
+      if (!args.to || this.livePeer(viewerId) !== args.to) continue;
+      // Never forward an arbitrary payload or a caller-supplied sender identity.
+      socket.send(JSON.stringify({
+        type: 'file.signal', from, shareId: share.id, pair: args.pair, kind: args.kind,
+        ...(args.kind !== 'close' ? { sdp: args.sdp } : {}),
+      }));
+      return true;
+    }
+    return false;
   }
 
   snapshotFor(viewerId) {
@@ -434,6 +600,8 @@ export class RoomDurableObject extends DurableObject {
     const role = uid ? Policy.role(room, uid) : 'viewer';
     const { waitingForReady, readiness } = snapshotReadiness(room);
     const position = timelinePosition(room, now);
+    const share = this.activeShare();
+    const directShares = [...this.shares.values()].map(s => this.shareDescriptor(s));
     const currentDecorated = room.media ? decorateQueueItem(room.media, { position }) : null;
     const nextDecorated = room.queue[0] ? decorateQueueItem(room.queue[0], { rank: 0, position: room.queue[0].position || 0 }) : null;
     const lastHistoryDecorated = room.history[0] ? decorateQueueItem(room.history[0]) : null;
@@ -446,6 +614,12 @@ export class RoomDurableObject extends DurableObject {
       clockEpoch: this.clockEpoch,
       media: room.media,
       mediaVersion: room.mediaVersion,
+      direct: share ? this.shareDescriptor(share) : null,
+      directShares,
+      directIce: {
+        mode: this.allowServerReflexive ? 'stun' : 'host-only',
+        iceServers: this.directIceServers,
+      },
       readinessVersion: room.readinessVersion,
       startAt: room.startAt,
       pauseAt: room.pauseAt,
@@ -480,6 +654,7 @@ export class RoomDurableObject extends DurableObject {
       },
       you: uid ? {
         viewerId,
+        peerId: this.livePeer(viewerId),
         userId: uid,
         role,
         canPlayback: Policy.allowed(room, uid, 'playPause'),
@@ -488,14 +663,18 @@ export class RoomDurableObject extends DurableObject {
         canChooseMedia: Policy.allowed(room, uid, 'chooseMedia'),
         canAutoplay: Policy.allowed(room, uid, 'autoplay'),
         isCreator: uid === room.creatorId,
+        contributing: this.isContributing(viewerId),
       } : null,
       viewers: [...room.viewers.values()].map(v => ({
         viewerId: v.viewerId,
+        peerId: this.livePeer(v.viewerId),
         userId: v.userId,
         name: v.name,
+        guest: Boolean(v.actor?.guest),
         role: Policy.role(room, v.userId),
         ready: Boolean(v.ready && v.version === room.mediaVersion),
         connected: v.connected !== false,
+        contributing: this.isContributing(v.viewerId),
       })),
     };
   }
@@ -540,7 +719,17 @@ export class RoomDurableObject extends DurableObject {
         ? (media.grandparentTitle ? `${media.grandparentTitle} · ${media.title}` : media.title)
         : null;
       const viewerCount = this.room ? this.room.viewers.size : 0;
-      return Response.json({ exists: true, title, viewerCount });
+      const share = media?.fileId ? this.activeShare() : null;
+      const owner = share?.source ? this.room?.viewers.get(share.viewerId) : null;
+      const shared = share
+        ? {
+            ...(share.size ? { size: share.size } : {}),
+            by: owner?.name || share.originName || 'Viewer',
+            ...(share.originKey ? { swarm: true } : {}),
+          }
+        : undefined;
+      const file = media?.fileId ? { fileId: media.fileId, duration: media.duration, ...(shared ? { shared } : {}) } : undefined;
+      return Response.json({ exists: true, title, viewerCount, file });
     }
     const roomId = url.searchParams.get('roomId');
     await this.ensureLoaded();
@@ -549,6 +738,7 @@ export class RoomDurableObject extends DurableObject {
     let session = null;
     let dropped = false;
     let joining = false;
+    let signalWindow = 0, signals = 0;
     const rtts = [];
     const recordRtt = ms => {
       if (!Number.isFinite(ms) || ms < 0 || ms > 3000) return undefined;
@@ -650,7 +840,13 @@ export class RoomDurableObject extends DurableObject {
             position: this.room ? timelinePosition(this.room, this.clock.now()) : 0,
           });
         }
-        const actor = { userId, name };
+        // Guest styling is self-reported. Room permissions still use the viewer identity.
+        const peerId = crypto.randomUUID();
+        this.peerIds.set(server, peerId);
+        // Contribution consent is bound strictly to this live socket and never carried
+        // silently from an earlier connection without explicit opt-in.
+        this.contributing.set(server, msg.contributing === true);
+        const actor = { userId, name, guest: msg.guest === true, peerId };
         const res = await this.coordinator.dispatch(this.room, { type: 'join', viewerId, actor });
         if (res?.error) {
           joining = false;
@@ -777,6 +973,106 @@ export class RoomDurableObject extends DurableObject {
         });
         if (admission.error || !check.ok || msg.mediaVersion !== this.room.mediaVersion) {
           replyErr(admission.error?.message || 'Stale command.', 409);
+          return;
+        }
+        if (['file.share', 'file.stop', 'file.signal', 'file.contribute'].includes(action)) {
+          const from = this.livePeer(viewerId);
+          if (!from || from !== actor.peerId) {
+            replyErr('Direct sharing requires a live connection.', 409);
+            return;
+          }
+          if (action === 'file.contribute') {
+            this.contributing.set(server, Boolean(args.enabled));
+            this.broadcast();
+            replyOk({ contributing: Boolean(args.enabled) });
+            return;
+          }
+          if (action === 'file.signal') {
+            const now = Date.now();
+            if (now - signalWindow > 10000) { signals = 0; signalWindow = now; }
+            if (++signals > 96 || !this.forwardSignal(from, args)) replyErr('Direct connection unavailable.', 409);
+            else replyOk();
+            return;
+          }
+          if (action === 'file.share') {
+            const explicitId = safeStr(args.fileId, 32);
+            const targetFileId = explicitId || this.room.media?.fileId || '';
+            const eligible = Boolean(
+              targetFileId &&
+              (this.room.media?.fileId === targetFileId ||
+                (explicitId && (
+                  this.room.ending?.completed?.fileId === targetFileId ||
+                  (this.room.queue || []).some(q => q?.fileId === targetFileId)
+                ))),
+            );
+            if (!eligible) {
+              replyErr('Direct sharing requires an active or queued file.', 409);
+              return;
+            }
+            if (!Policy.allowed(this.room, actor.userId, 'chooseMedia')) {
+              replyErr('Media permission required.', 403);
+              return;
+            }
+            const rawOriginKey = typeof args.originKey === 'string' ? args.originKey.trim() : '';
+            if (rawOriginKey && !validOriginPublicKey(rawOriginKey)) {
+              replyErr('Invalid share verification key.', 400);
+              return;
+            }
+            this.pruneShares();
+            const existing = this.shares.get(targetFileId);
+            const size = validFileSize(args.size) ? args.size : undefined;
+            if (existing) {
+              // If the original sender unexpectedly dropped and is reclaiming the same verified
+              // share session (matching originKey + size), restore originOnline without breaking
+              // peers' cached verified pieces! Otherwise reject while someone else is actively sharing.
+              if (existing.source) {
+                replyErr('Someone is already sharing.', 409);
+                return;
+              }
+              if (existing.originUserId !== actor.userId && actor.userId !== this.room.creatorId) {
+                replyErr('Another participant already shared this file.', 409);
+                return;
+              }
+              if (rawOriginKey && existing.originKey && rawOriginKey === existing.originKey && (!size || !existing.size || size === existing.size)) {
+                existing.source = from;
+                existing.viewerId = viewerId;
+                existing.originName = actor.name || existing.originName || 'Viewer';
+                if (size && !existing.size) existing.size = size;
+                this.broadcast();
+                replyOk({ shareId: existing.id, fileId: targetFileId, resumed: true });
+                return;
+              }
+            }
+            const created = {
+              id: crypto.randomUUID(),
+              fileId: targetFileId,
+              source: from,
+              viewerId,
+              originUserId: actor.userId,
+              originName: actor.name || 'Viewer',
+              originKey: rawOriginKey,
+              ...(size ? { size } : {}),
+            };
+            this.shares.set(targetFileId, created);
+            this.broadcast();
+            replyOk({ shareId: created.id, fileId: targetFileId });
+            return;
+          }
+          // file.stop
+          this.pruneShares();
+          const share = args.shareId
+            ? this.shareById(args.shareId)
+            : (args.fileId ? this.shares.get(safeStr(args.fileId, 32)) : this.activeShare());
+          if (!share) { replyErr('Share unavailable.', 409); return; }
+          const canStop =
+            share.source === from ||
+            (share.originUserId && share.originUserId === actor.userId) ||
+            actor.userId === this.room.creatorId;
+          if (!canStop) { replyErr('Only the sender can stop sharing.', 403); return; }
+          this.shares.delete(share.fileId);
+          this.broadcastRevoked(share);
+          this.broadcast();
+          replyOk();
           return;
         }
         if (action === 'room.allHosts') {
@@ -920,26 +1216,57 @@ export class RoomDurableObject extends DurableObject {
             replyErr('Room queue permission required.', 403);
             return;
           }
-          const item = sanitizeMedia(args.item, actor.name);
+          const file = args.item?.file;
+          const current = room.media || room.queue[0] || room.ending?.completed;
+          if (file && ((!isInitial && action === 'queue.playNow') || (current && !current.fileId))) {
+            replyErr('Add files to a local file session.', 400);
+            return;
+          }
+          const item = file ? fileTitle(file, actor.name) : sanitizeMedia(args.item, actor.name);
           if (!item) { replyErr('Invalid queue item.', 400); return; }
           const startPos = action === 'queue.playNow' ? Number(args.startPosition) || 0 : 0;
+          const wantShare = Boolean(file && file.share === true && Policy.allowed(this.room, actor.userId, 'chooseMedia'));
+          const shareSize = wantShare && validFileSize(file.size) ? file.size : undefined;
+          const shareOriginKey = wantShare && typeof file.originKey === 'string' && validOriginPublicKey(file.originKey.trim())
+            ? file.originKey.trim()
+            : '';
+          const shareSource = wantShare ? this.livePeer(viewerId) : undefined;
+          let createdShareId = '';
           let err = '';
           await this.changeQueue(room => {
             if (action === 'queue.playNow' || (!room.media && room.queue.length === 0)) {
               if (room.media) this.pushHistory(room, room.media, 'interrupted', timelinePosition(room, this.clock.now()));
               room.queueRevision++;
-              this.loadMediaInStep(room, item, startPos);
+              this.loadMediaInStep(room, item, startPos, Boolean(item.fileId));
             } else if (room.queue.length >= MAX_QUEUE) {
               err = `Queue limit reached (maximum ${MAX_QUEUE} upcoming items).`;
+              return;
             } else {
               room.queue.push(item);
               this.syncEndingWithQueue(room);
               room.queueRevision++;
               room.revision++;
             }
+            if (wantShare && shareSource && shareSource === actor.peerId && item.fileId) {
+              createdShareId = crypto.randomUUID();
+              this.shares.set(item.fileId, {
+                id: createdShareId,
+                fileId: item.fileId,
+                source: shareSource,
+                viewerId,
+                originUserId: actor.userId,
+                originName: actor.name || 'Viewer',
+                originKey: shareOriginKey,
+                ...(shareSize ? { size: shareSize } : {}),
+              });
+            }
           });
           if (err) { replyErr(err, 400); return; }
-          replyOk({ queueRevision: room.queueRevision });
+          replyOk({
+            queueRevision: room.queueRevision,
+            ...(item.fileId ? { fileId: item.fileId } : {}),
+            ...(createdShareId ? { shareId: createdShareId } : {}),
+          });
           return;
         }
         if (action === 'queue.move') {
@@ -1210,6 +1537,7 @@ export class RoomDurableObject extends DurableObject {
       const { viewerId, actor } = session;
       if (this.sockets.get(viewerId) !== server) return;
       this.sockets.delete(viewerId);
+      if (this.shares.size) this.broadcast();
       this.syncHeartbeat();
       if (this.room && !this.room.closed) {
         const isLeave = ev?.code === 1000 && ev?.reason === 'Leave';
