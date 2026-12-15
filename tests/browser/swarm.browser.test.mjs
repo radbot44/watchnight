@@ -103,7 +103,7 @@ test(
     await host.page.click('#player-play');
     await Promise.all([waitTime(host.page, 1.5), waitTime(guest.page, 1.5)]);
     await guest.page.waitForFunction(
-      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+      () => (document.querySelector('.queue-now-playing .direct-transfer .direct-status')?.textContent || '').includes('Available locally'),
       null,
       { timeout: 35_000 },
     );
@@ -121,7 +121,7 @@ test(
     await kicked.page.click('#invite-join-primary');
     await kicked.page.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 3);
     await host.page.locator('.room-person:has-text("KickMe") .wn-viewer-menu-btn').click();
-    await host.page.click('#wn-menu .wn-menu-item:has-text("Kick KickMe")');
+    await host.page.click('.wn-menu:popover-open .room-tools-item:has-text("Kick KickMe")');
     await kicked.page.waitForSelector('#lobby-error:not([hidden])');
     await kicked.page.waitForTimeout(300);
     assert.equal(await idbBlockCount(kicked.page), 0, 'Kicked viewer cache must be purged');
@@ -138,7 +138,7 @@ test(
       () => {
         const rows = [...document.querySelectorAll('.queue-entry')];
         const ep2 = rows.find(r => r.textContent.includes('Episode 2'));
-        return ep2 && (ep2.querySelector('.wn-queue-file-status')?.textContent || '').includes('Ready');
+        return ep2 && (ep2.querySelector('.direct-status')?.textContent || '').includes('Ready');
       },
       null,
       { timeout: 35_000 },
@@ -146,7 +146,7 @@ test(
     const privStatus = await guest.page.evaluate(() => {
       const rows = [...document.querySelectorAll('.queue-entry')];
       const p = rows.find(r => r.textContent.includes('Private Cut'));
-      return p?.querySelector('.wn-inline-action')?.textContent || '';
+      return p?.querySelector('.direct-action')?.textContent || '';
     });
     assert.equal(privStatus, 'Choose copy', 'Unconsented queued file must never be shared');
 
@@ -155,7 +155,7 @@ test(
     await guest.page.waitForFunction(
       () =>
         document.querySelector('#title')?.textContent?.trim() === 'Episode 2' &&
-        (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+        (document.querySelector('.queue-now-playing .direct-transfer .direct-status')?.textContent || '').includes('Available locally'),
     );
     await host.page.locator('#timeline').evaluate(el => {
       el.value = Math.max(0, Number(el.max) - 3.5);
@@ -164,17 +164,17 @@ test(
     await host.page.waitForSelector('#ending-watch-again:not([hidden])', { timeout: 20_000 });
     await host.page.click('#ending-watch-again');
     await Promise.all([waitTime(host.page, 1.5), waitTime(guest.page, 1.5)]);
-    assert.ok((await guest.page.innerText('.wn-now-transfer .wn-transfer-status')).includes('Available locally'));
+    assert.ok((await guest.page.innerText('.queue-now-playing .direct-transfer .direct-status')).includes('Available locally'));
 
     // 7. Explicit Stop sharing revokes the entire swarm immediately
-    await host.page.click('.queue-now-playing .wn-media-menu-btn');
-    await host.page.click('#wn-menu .wn-menu-item:has-text("Stop sharing")');
+    await host.page.click('.queue-now-playing .direct-more');
+    await host.page.click('.direct-menu:popover-open .room-tools-item:has-text("Stop sharing")');
     await guest.page.waitForSelector('#file-copy:not([hidden])');
     await guest.page.waitForTimeout(250);
 
     // 8. Leave room cleans up IndexedDB cache cleanly
     await guest.page.click('#room-menu-btn');
-    await guest.page.click('#wn-menu .wn-menu-item:has-text("Leave room")');
+    await guest.page.click('.wn-menu:popover-open .room-tools-item:has-text("Leave room")');
     await guest.page.waitForTimeout(300);
     assert.equal(await idbBlockCount(guest.page), 0, 'Leaving room must clear temporary IndexedDB blocks');
 
@@ -236,7 +236,7 @@ test(
     await Promise.all(
       [contribA, contribB, recvOnly].map(g =>
         g.page.waitForFunction(
-          () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+          () => (document.querySelector('.queue-now-playing .direct-transfer .direct-status')?.textContent || '').includes('Available locally'),
           null,
           { timeout: 60_000 },
         ),
@@ -268,8 +268,8 @@ test(
 
     // Disable contribution mid-session on Alice -> immediately reports contributing=false and stops uploading!
     await contribA.page.click('#upload-settings');
-    await contribA.page.waitForSelector('#wn-menu:not([hidden])');
-    const contribSwitch = contribA.page.locator('#wn-menu .wn-menu-switch:has-text("Help share") input');
+    await contribA.page.waitForSelector('.direct-settings:popover-open');
+    const contribSwitch = contribA.page.locator('.direct-settings .direct-setting:has-text("Help share") input');
     assert.equal(await contribSwitch.isChecked(), true);
     await contribSwitch.click();
     await contribA.page.keyboard.press('Escape');
@@ -357,14 +357,14 @@ test(
     await host.ctx.close();
     for (const g of [alice, bob]) {
       await g.page.click('#upload-settings');
-      await g.page.waitForSelector('#wn-menu:not([hidden])');
-      await g.page.selectOption('#wn-menu .wn-menu-select', '0');
+      await g.page.waitForSelector('.direct-settings:popover-open');
+      await g.page.selectOption('.direct-settings select', '0');
       await g.page.keyboard.press('Escape');
     }
     await Promise.all(
       [alice, bob].map(g =>
         g.page.waitForFunction(
-          () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+          () => (document.querySelector('.queue-now-playing .direct-transfer .direct-status')?.textContent || '').includes('Available locally'),
           null,
           { timeout: 45_000 },
         ),
@@ -404,7 +404,7 @@ test(
     }
     await host2.ctx.close();
     await solo.page.waitForFunction(
-      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Waiting for pieces'),
+      () => (document.querySelector('.queue-now-playing .direct-transfer .direct-status')?.textContent || '').includes('Waiting for pieces'),
       null,
       { timeout: 15_000 },
     );
@@ -449,28 +449,28 @@ test(
     await guest.page.waitForSelector('#invite-join-panel:not([hidden])');
     await guest.page.click('#invite-join-primary');
     await guest.page.waitForFunction(
-      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('↓'),
+      () => Boolean(document.querySelector('.queue-now-playing .direct-status [data-ubu-icon="arrow-down"]')),
       null,
       { timeout: 15_000 },
     );
 
     // Per-file Disconnect on Feature 1 preserves room consent for Feature 2
-    await guest.page.click('.wn-now-transfer .wn-media-menu-btn');
-    await guest.page.click('#wn-menu .wn-menu-item:has-text("Disconnect")');
+    await guest.page.click('.queue-now-playing .direct-transfer .direct-more');
+    await guest.page.click('.direct-menu:popover-open .room-tools-item:has-text("Disconnect")');
     await guest.page.waitForSelector('#direct-watch:not([hidden])');
 
     // Advance to Feature 2 -> auto-downloads and completes!
     await host.page.click('.queue-current-skip');
     await guest.page.waitForFunction(
-      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Available locally'),
+      () => (document.querySelector('.queue-now-playing .direct-transfer .direct-status')?.textContent || '').includes('Available locally'),
       null,
       { timeout: 35_000 },
     );
     assert.ok((await idbBlockCount(guest.page)) > 0);
 
     // Clear cached copy -> IDB drops to 0 and does NOT re-download on room updates!
-    await guest.page.click('.wn-now-transfer .wn-media-menu-btn');
-    await guest.page.click('#wn-menu .wn-menu-item:has-text("Clear cached copy")');
+    await guest.page.click('.queue-now-playing .direct-transfer .direct-more');
+    await guest.page.click('.direct-menu:popover-open .room-tools-item:has-text("Clear cached copy")');
     await guest.page.waitForSelector('#direct-watch:not([hidden])');
     await host.page.click('#player-play').catch(() => {});
     await guest.page.waitForTimeout(500);
@@ -479,7 +479,7 @@ test(
 
     // Switch guest to their own local copy -> plays locally without becoming a swarm source!
     await guest.page.setInputFiles('#local-file-input', fixtures.small);
-    await guest.page.waitForFunction(() => (document.querySelector('.wn-transfer-status')?.textContent || '').includes('Local copy'));
+    await guest.page.waitForFunction(() => (document.querySelector('.direct-status')?.textContent || '').includes('Local copy'));
 
     assertCleanCollector(collector);
     failed = false;
@@ -581,6 +581,63 @@ test(
   },
 );
 
+test('Firefox keeps an unsupported direct file stopped across room updates', {
+  skip: SKIP_REASON, timeout: 60_000,
+}, async t => {
+  const host = await openContext(chrom);
+  const guest = await openContext(ff);
+  t.after(() => Promise.all([host.ctx.close(), guest.ctx.close()]));
+  // Reject only the receiving worker's codec check. Keep WebRTC, demux and room updates real.
+  let attempts = 0;
+  await guest.page.route('**/ubuplayer-worker.js', async route => {
+    attempts++;
+    const response = await route.fetch();
+    const body = 'VideoDecoder.isConfigSupported = async () => ({ supported: false });\n' + await response.text();
+    await route.fulfill({ response, body });
+  });
+  await host.page.goto(server.origin);
+  await host.page.click('#file-start');
+  await host.page.fill('#guest-name', 'Host');
+  await addFileInDialog(host.page, fixtures.small, 'Shared film', { share: true });
+  await host.page.waitForURL(/\/r\/[a-z0-9]+$/);
+  await guest.page.goto(host.page.url());
+  await guest.page.fill('#invite-guest-name', 'Guest');
+  await guest.page.click('#invite-join-primary');
+  await guest.page.waitForSelector('#stage.direct-unsupported');
+  const stage = guest.page.locator('#stage');
+  const height = (await stage.boundingBox()).height;
+  await guest.page.click('#upload-settings');
+  const panel = guest.page.locator('.direct-settings:popover-open');
+  assert.ok(await panel.getByRole('switch', { name: 'Receive shared files' }).isChecked());
+  const limit = panel.getByRole('combobox');
+  await limit.selectOption('524288');
+  await limit.focus();
+  await host.page.click('#player-play');
+  await waitTime(host.page, 1.5);
+  assert.ok(await limit.evaluate(el => el === document.activeElement));
+  assert.equal(await limit.inputValue(), '524288');
+  await guest.page.keyboard.press('Escape');
+  assert.ok(await panel.isHidden());
+  assert.equal((await stage.boundingBox()).height, height);
+  assert.equal(attempts, 1);
+  assert.match(await guest.page.innerText('#empty-hint'), /hardware acceleration/);
+  assert.ok(await guest.page.isHidden('#room-status'));
+  assert.equal(await guest.page.locator('body.idle-player').count(), 0);
+  assert.ok(await guest.page.isVisible('#file-copy'));
+  await guest.page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await guest.page.locator('#file-copy').evaluate(button => {
+    const box = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 3));
+  }), 'the local copy action is fully reachable on a phone');
+  await guest.page.setViewportSize({ width: 1280, height: 800 });
+  await guest.page.unroute('**/ubuplayer-worker.js');
+  await guest.page.setInputFiles('#local-file-input', fixtures.small);
+  await guest.page.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
+  assert.ok(await guest.page.isHidden('#empty-stage'));
+  assert.equal((await stage.boundingBox()).height, height);
+  await waitTime(guest.page, 1);
+});
+
 test(
   'Cross-browser Chromium <-> Firefox swarm, existing-viewer consent guard, and Firefox <-> Firefox playback',
   { skip: SKIP_REASON, timeout: 120_000 },
@@ -614,8 +671,8 @@ test(
     await fGuest.page.waitForSelector('#file-copy:not([hidden])');
 
     // Host enables sharing now -> Firefox shows Watch from ChrisHost and does NOT auto-download
-    await cHost.page.click('.queue-now-playing .wn-media-menu-btn');
-    await cHost.page.click('#wn-menu .wn-menu-item:has-text("Share file")');
+    await cHost.page.click('.queue-now-playing .direct-more');
+    await cHost.page.click('.direct-menu:popover-open .room-tools-item:has-text("Share file")');
     await fGuest.page.waitForSelector('#direct-watch:not([hidden])');
     await fGuest.page.waitForTimeout(400);
     assert.equal(await fGuest.page.isVisible('#direct-watch'), true);

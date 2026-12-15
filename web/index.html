@@ -636,10 +636,10 @@
                   <div class="room-panel-roster-frame room-roster-frame">
                     <div id="room-participants" class="room-participants room-roster" tabindex="0" aria-label="Viewers"></div>
                   </div>
-                  <button id="upload-settings" type="button" aria-haspopup="menu" aria-expanded="false" hidden>
-                    <span>Upload settings</span>
-                    <span id="upload-summary"></span>
-                  </button>
+                  <div class="direct-toolbar">
+                    <button id="upload-settings" type="button" hidden>Uploads</button>
+                    <button id="peer-stop" class="quiet" type="button" hidden>Stop sharing</button>
+                  </div>
                 </section>
               </div>
             </div>
@@ -651,7 +651,6 @@
         </div>
       </section>
 
-      <div id="wn-menu" class="wn-menu" role="menu" hidden></div>
       <dialog id="file-dialog" class="watch-dialog dialog-small" aria-labelledby="file-heading">
         <form id="file-form">
           <h2 id="file-heading">Watch a file together</h2>

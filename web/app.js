@@ -18,7 +18,9 @@ import {
 import { IS_MOBILE, QUALITIES, SUPPORTS_WEBCODECS, createWatchPlayer } from './player.js';
 import { probeLocalFile } from '/ubuplayer.js';
 import { createRoomClient } from './room.js';
-import { UPLOAD_LIMIT_PRESETS, formatBytes, formatSpeed, formatUploadLimit, mountDirect } from './direct.js';
+import { panelFor, appendAction } from '/watch-menu.js';
+import { mountUploads, renderTransferSpeeds, renderFileStatus, receiverHint, codecMessage, showCodecError } from '/watch-direct-ui.js';
+import { formatBytes, formatSpeed, formatUploadLimit, mountDirect } from './direct.js';
 import { startup, helpSharePreference, rememberHelpShare } from './startup.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -174,158 +176,15 @@ function setSessionSharePref(val) {
   try { sessionStorage.setItem(SHARE_PREF_KEY, sessionSharePref ? 'true' : 'false'); } catch {}
 }
 
-// Accessible anchored menu shared across Room Invite, Room Overflow, Viewer Actions, and Media Items.
-let activeMenu = null;
-function closeActionMenu({ restoreFocus = false } = {}) {
-  if (!activeMenu) return;
-  const { el, trigger, onPointerDown, onKeydown, onScroll } = activeMenu;
-  activeMenu = null;
-  el.hidden = true;
-  el.replaceChildren();
-  trigger?.setAttribute('aria-expanded', 'false');
-  document.removeEventListener('pointerdown', onPointerDown, true);
-  window.removeEventListener('keydown', onKeydown, true);
-  window.removeEventListener('scroll', onScroll, true);
-  window.removeEventListener('resize', onScroll, true);
-  if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
-}
-
-function openActionMenu(trigger, items, { label = 'Actions' } = {}) {
-  const menu = $('wn-menu');
-  if (!menu || !trigger) return;
-  if (activeMenu?.trigger === trigger) {
-    closeActionMenu({ restoreFocus: true });
-    return;
-  }
-  closeActionMenu();
-  const visible = (items || []).filter(Boolean);
-  if (!visible.length) return;
-  menu.setAttribute('aria-label', label);
-  menu.replaceChildren();
-
-  const focusables = [];
-  for (const entry of visible) {
-    if (entry.type === 'divider') {
-      const hr = document.createElement('div');
-      hr.className = 'wn-menu-divider';
-      hr.setAttribute('role', 'separator');
-      menu.append(hr);
-      continue;
-    }
-    if (entry.type === 'switch') {
-      const row = document.createElement('label');
-      row.className = 'wn-menu-switch';
-      row.setAttribute('role', 'menuitemcheckbox');
-      row.setAttribute('aria-checked', String(Boolean(entry.checked)));
-      const text = document.createElement('span');
-      text.className = 'wn-menu-switch-label';
-      text.textContent = entry.label;
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.className = 'watch-switch watch-switch-small';
-      input.checked = Boolean(entry.checked);
-      input.disabled = Boolean(entry.disabled);
-      input.onchange = () => {
-        row.setAttribute('aria-checked', String(input.checked));
-        entry.onChange?.(input.checked);
-      };
-      row.append(text, input);
-      menu.append(row);
-      focusables.push(input);
-      continue;
-    }
-    if (entry.type === 'select') {
-      const row = document.createElement('label');
-      row.className = 'wn-menu-select-row';
-      const text = document.createElement('span');
-      text.className = 'wn-menu-switch-label';
-      text.textContent = entry.label;
-      const select = document.createElement('select');
-      select.className = 'wn-menu-select';
-      select.setAttribute('aria-label', entry.label);
-      for (const opt of entry.options || []) {
-        const o = document.createElement('option');
-        o.value = String(opt.value);
-        o.textContent = opt.label;
-        if (String(opt.value) === String(entry.value)) o.selected = true;
-        select.append(o);
-      }
-      select.onchange = () => entry.onChange?.(select.value);
-      row.append(text, select);
-      menu.append(row);
-      focusables.push(select);
-      continue;
-    }
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `wn-menu-item${entry.danger ? ' is-danger' : ''}`;
-    btn.setAttribute('role', 'menuitem');
-    btn.disabled = Boolean(entry.disabled);
-    if (entry.icon) btn.append(icon(document, entry.icon));
-    const span = document.createElement('span');
-    span.textContent = entry.label;
-    btn.append(span);
-    btn.onclick = () => {
-      closeActionMenu({ restoreFocus: false });
-      entry.onSelect?.(trigger);
-    };
-    menu.append(btn);
-    if (!btn.disabled) focusables.push(btn);
-  }
-
-  menu.hidden = false;
-  trigger.setAttribute('aria-expanded', 'true');
-  const rect = trigger.getBoundingClientRect();
-  const mRect = menu.getBoundingClientRect();
-  const margin = 8;
-  let left = rect.right - mRect.width;
-  if (left < margin) left = Math.min(rect.left, window.innerWidth - mRect.width - margin);
-  left = Math.max(margin, Math.min(left, window.innerWidth - mRect.width - margin));
-  let top = rect.bottom + 6;
-  if (top + mRect.height > window.innerHeight - margin && rect.top - mRect.height - 6 >= margin) {
-    top = rect.top - mRect.height - 6;
-  }
-  top = Math.max(margin, Math.min(top, window.innerHeight - mRect.height - margin));
-  menu.style.left = `${Math.round(left)}px`;
-  menu.style.top = `${Math.round(top)}px`;
-
-  const onPointerDown = ev => {
-    if (menu.contains(ev.target) || trigger.contains(ev.target)) return;
-    closeActionMenu();
+// WatchNight supplies the room actions. uburoom owns placement, focus and dismissal.
+function roomMenu(trigger, label, build) {
+  const panel = panelFor(trigger, label, true);
+  panel.classList.add('wn-menu');
+  panel.onbeforetoggle = event => {
+    if (event.newState !== 'open') return;
+    panel.replaceChildren();
+    build(panel);
   };
-  const onScroll = () => closeActionMenu();
-  const onKeydown = ev => {
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeActionMenu({ restoreFocus: true });
-      return;
-    }
-    if (!focusables.length) return;
-    if (ev.target.tagName === 'SELECT') return;
-    const idx = focusables.indexOf(document.activeElement);
-    if (ev.key === 'ArrowDown') {
-      ev.preventDefault();
-      focusables[(idx + 1 + focusables.length) % focusables.length].focus();
-    } else if (ev.key === 'ArrowUp') {
-      ev.preventDefault();
-      focusables[(idx - 1 + focusables.length) % focusables.length].focus();
-    } else if (ev.key === 'Home') {
-      ev.preventDefault();
-      focusables[0].focus();
-    } else if (ev.key === 'End') {
-      ev.preventDefault();
-      focusables[focusables.length - 1].focus();
-    } else if (ev.key === 'Tab') {
-      closeActionMenu();
-    }
-  };
-  activeMenu = { el: menu, trigger, onPointerDown, onKeydown, onScroll };
-  document.addEventListener('pointerdown', onPointerDown, true);
-  window.addEventListener('keydown', onKeydown, true);
-  window.addEventListener('scroll', onScroll, true);
-  window.addEventListener('resize', onScroll, true);
-  if (focusables.length) focusables[0].focus({ preventScroll: true });
 }
 
 function fileSession(st) {
@@ -335,6 +194,7 @@ function fileSession(st) {
 let trackInfo = { audioTracks: [], subtitleTracks: [], selectedAudioId: null, selectedSubtitleId: null, format: 'ubuplayer', quality: 'direct' };
 let localSubFile = null;
 let mediaError = '';
+let unsupportedDirectFile = null;
 let scrubbing = false;
 let seekFeedbackTimer = null;
 
@@ -351,28 +211,24 @@ const watchPlayer = createWatchPlayer({
     renderTrackControls();
     playerUI.render();
   },
-  onError: msg => {
-    mediaError = msg || '';
-    roomClient?.markStreamUnavailable(mediaError);
-    $('ready-status').textContent = mediaError;
+  onError: (msg, error) => {
     const activeFileId = roomClient?.getState()?.media?.fileId;
-    if (activeFileId) {
-      const wasDirect = Boolean(watchPlayer.getLocalFile()?.reader);
-      if (wasDirect) {
-        // Preserve any partial cache for recovery if sender temporarily dropped.
-        watchPlayer.stop();
-        resetLocalFileUI();
-        renderTransport();
-        renderTransferSurfaces();
-      } else {
-        void direct.stopSharingFile(activeFileId);
-        localCopies.delete(activeFileId);
-        watchPlayer.stop();
-        resetLocalFileUI();
-        renderTransport();
-        renderTransferSurfaces();
-      }
+    const wasDirect = Boolean(watchPlayer.getLocalFile()?.reader);
+    const unsupported = activeFileId && wasDirect && error?.kind === 'codec-unsupported';
+    mediaError = unsupported ? codecMessage(msg) : msg || '';
+    roomClient?.markStreamUnavailable(unsupported ? '' : mediaError);
+    $('ready-status').textContent = unsupported ? '' : mediaError;
+    if (!activeFileId) return;
+    if (unsupported) unsupportedDirectFile = { fileId: activeFileId, message: mediaError };
+    // Preserve the receiver's cache for recovery after a connection failure.
+    if (!wasDirect) {
+      void direct.stopSharingFile(activeFileId);
+      localCopies.delete(activeFileId);
     }
+    watchPlayer.stop();
+    resetLocalFileUI();
+    renderTransport();
+    renderTransferSurfaces();
   },
   onReady: () => {
     mediaError = '';
@@ -699,145 +555,24 @@ const addFile = $('queue-upload-open');
 uburoomControls.content(addFile, { label: 'Add file', icon: 'plus', responsive: false });
 addFile.title = addFile.ariaLabel = 'Add file to queue';
 
-function buildMediaActionItems(item) {
-  const st = roomClient?.getState();
-  if (!st || !item?.fileId) return [];
-  const fileId = item.fileId;
-  const info = direct.getFileTransferInfo(fileId);
-  const copy = localCopies.get(fileId);
-  const items = [];
-  const canShare = Boolean(direct.capable && st.you?.canChooseMedia && copy?.file instanceof File);
-
-  if (info?.role === 'sender') {
-    items.push({
-      label: 'Stop sharing',
-      icon: 'x',
-      danger: true,
-      onSelect: () => void direct.stopSharingFile(fileId),
-    });
-  } else if (canShare && !info?.shareAvailable) {
-    items.push({
-      label: 'Share file',
-      icon: 'share',
-      onSelect: () => void direct.shareFile(fileId, copy.file),
-    });
-  }
-
-  if (info?.role === 'offered' && direct.capable && !copy) {
-    items.push({
-      label: `Watch from ${info.senderName || 'sender'}`,
-      icon: 'download',
-      onSelect: () => direct.watchFromSender(fileId),
-    });
-  }
-
-  if (info?.role === 'receiver') {
-    if (
-      info.status === 'failed' ||
-      info.status === 'reconnecting' ||
-      (info.status === 'sender-unavailable' && info.shareAvailable)
-    ) {
-      items.push({
-        label: 'Retry connection',
-        icon: 'refresh',
-        onSelect: () => direct.retryFile(fileId),
-      });
-    }
-    if (!info.complete && info.status !== 'revoked') {
-      items.push({
-        label: 'Disconnect',
-        icon: 'wifi-off',
-        onSelect: () => direct.disconnectFile(fileId),
-      });
-    } else if (info.complete) {
-      items.push({
-        label: 'Clear cached copy',
-        icon: 'trash',
-        onSelect: () => void direct.clearFileCache(fileId),
-      });
-    }
-  }
-
-  items.push({
-    label: copy ? 'Change local copy' : 'Use my own copy',
-    icon: 'folder',
-    onSelect: () => openFileDialog({ media: item, inRoom: true }),
+function renderSharedFile(row, item, current) {
+  const copy = localCopies.get(item.fileId)?.file;
+  renderFileStatus(row, {
+    direct,
+    fileId: item.fileId,
+    copy,
+    current,
+    canShare: direct.capable && roomClient?.getState()?.you?.canChooseMedia && copy instanceof File,
+    choose: () => openFileDialog({ media: item, inRoom: true }),
   });
-
-  return items;
-}
-
-function renderFileStatus(row, item, current) {
-  const actions = row.querySelector('.queue-entry-actions');
-  if (!actions) return;
-  const className = current ? 'wn-now-transfer' : 'wn-queue-file-row';
-  let strip = actions.querySelector('.' + className);
-  if (!strip) {
-    strip = document.createElement('div');
-    strip.className = className;
-    const status = document.createElement('span');
-    status.className = current ? 'wn-transfer-status' : 'wn-queue-file-status';
-    const action = document.createElement('button');
-    action.type = 'button';
-    action.className = 'wn-inline-action';
-    const menu = document.createElement('button');
-    menu.type = 'button';
-    menu.className = 'icon-button wn-media-menu-btn';
-    menu.title = 'File options';
-    menu.setAttribute('aria-haspopup', 'menu');
-    menu.setAttribute('aria-expanded', 'false');
-    setBtn(menu, 'dots');
-    strip.append(status, action, menu);
-    actions.prepend(strip);
-  }
-  const [status, action, menu] = strip.children;
-  menu.ariaLabel = 'Options for ' + item.title;
-  menu.onclick = () => openActionMenu(menu, buildMediaActionItems(item), { label: menu.ariaLabel });
-
-  const id = item.fileId;
-  const info = direct.getFileTransferInfo(id);
-  const copy = localCopies.get(id);
-  let label = '';
-  let button = '';
-  let run = null;
-  strip.dataset.state = info?.status || 'local';
-  status.title = '';
-  if (info?.role === 'sender') label = '↑ Sharing';
-  else if (copy) label = 'Local copy';
-  else if (info?.role === 'receiver') {
-    if (info.totalBytes) status.title = formatBytes(info.cachedBytes) + ' / ' + formatBytes(info.totalBytes);
-    if (info.complete) label = current ? '✓ Available locally' : '✓ Ready';
-    else if (info.status === 'failed') {
-      button = 'Retry';
-      run = () => direct.retryFile(id);
-    } else if (info.status === 'reconnecting') label = 'Reconnecting…';
-    else if (info.status === 'waiting-missing') label = 'Waiting for pieces';
-    else if (['waiting-source', 'sender-unavailable'].includes(info.status)) label = 'Waiting for source';
-    else if (info.cachedBytes) {
-      const percent = Math.min(99, Math.floor(info.percent || 0));
-      label = percent ? '↓ ' + percent + '%' : '↓ <1%';
-    }
-    else if (current) label = 'Connecting…';
-    else label = direct.getPreloadEnabled() ? 'Queued' : 'Shared';
-  } else if (info?.role === 'offered' && direct.capable) {
-    button = current ? 'Watch' : 'Receive';
-    run = () => direct.watchFromSender(id);
-  } else {
-    button = 'Choose copy';
-    run = () => openFileDialog({ media: item, inRoom: true });
-  }
-  if (status.textContent !== label) status.textContent = label;
-  action.hidden = !run;
-  if (action.textContent !== button) action.textContent = button;
-  action.onclick = run;
 }
 
 function renderNowPlayingTransfer() {
   const box = $('queue-content')?.querySelector('.queue-now-playing');
   if (!box) return;
   const media = roomClient?.getState()?.media;
-  if (media?.fileId) renderFileStatus(box, media, true);
-  else box.querySelector('.wn-now-transfer')?.remove();
+  if (media?.fileId) renderSharedFile(box, media, true);
+  else box.querySelector('.direct-transfer')?.remove();
 }
 
 function renderQueueFileRows() {
@@ -845,52 +580,16 @@ function renderQueueFileRows() {
   if (!items?.length) return;
   for (const row of $('queue-content').querySelectorAll('.queue-entry[data-entry-id]')) {
     const item = items.find(entry => entry.id === row.dataset.entryId);
-    if (item?.fileId) renderFileStatus(row, item, false);
+    if (item?.fileId) renderSharedFile(row, item, false);
   }
-}
-
-function renderEndingTransfer() {
-  const st = roomClient?.getState();
-  const completed = st?.ending?.completed;
-  const bar = $('ending-transfer-bar');
-  if (!bar) return;
-  if (!completed?.fileId || st?.media) {
-    bar.hidden = true;
-    return;
-  }
-  const info = direct.getFileTransferInfo(completed.fileId);
-  const copy = localCopies.get(completed.fileId);
-  if (!info && !copy) {
-    bar.hidden = true;
-    return;
-  }
-  bar.hidden = false;
-  const textEl = $('ending-transfer-text');
-  const menuBtn = $('ending-transfer-menu');
-  if (info?.role === 'sender') {
-    textEl.textContent = '↑ Sharing for replay';
-  } else if (info?.role === 'receiver') {
-    textEl.textContent = info.complete ? '✓ Available locally' : `From ${info.senderName || 'sender'}`;
-  } else if (info?.role === 'offered') {
-    textEl.textContent = `Shared by ${info.senderName || 'sender'}`;
-  } else {
-    textEl.textContent = 'Local copy';
-  }
-  menuBtn.onclick = () => openActionMenu(menuBtn, buildMediaActionItems(completed), { label: `${completed.title} options` });
 }
 
 function renderTransferSurfaces() {
   const st = roomClient?.getState();
   renderNowPlayingTransfer();
   renderQueueFileRows();
-  renderEndingTransfer();
   if (st) renderRosterSpeeds(st);
-  $('upload-settings').hidden = !fileSession(st) || !direct.capable;
-  const limit = direct.getUploadLimitBps();
-  const cap = UPLOAD_LIMIT_PRESETS.find(p => p.bps === limit)?.label || formatUploadLimit(limit);
-  const summary = direct.hasReceiveConsent() && !direct.getContributeConsent() && !direct.isSharing()
-    ? 'Off' : cap;
-  if ($('upload-summary').textContent !== summary) $('upload-summary').textContent = summary;
+  renderUploads(fileSession(st) && direct.capable, st?.media?.fileId);
 }
 
 new MutationObserver(records => {
@@ -1085,6 +784,9 @@ const direct = mountDirect({
   getLocalCopy: fileId => localCopies.get(fileId),
   status: showRoomStatus,
   onPlayDirect(reader) {
+    // Room updates reoffer readable bytes after the player stops. A new
+    // connection cannot change this browser's codec support for the file.
+    if (unsupportedDirectFile?.fileId === reader.fileId) return;
     mediaError = '';
     $('local-file-status').textContent = 'Playing directly from another viewer.';
     $('local-file-clear').hidden = true;
@@ -1108,6 +810,10 @@ const direct = mountDirect({
     showRoomStatus('');
   },
   onUpdate: scheduleTransferRender,
+});
+const renderUploads = mountUploads(direct, $('upload-settings'), $('peer-stop'), enabled => {
+  rememberHelpShare(enabled);
+  $('empty-contribute-toggle').checked = enabled;
 });
 globalThis.window && (globalThis.window.watchNightDiagnostics = () => direct.getDiagnostics());
 
@@ -1312,9 +1018,10 @@ async function renderDirectDiagnostics() {
     const line2 = document.createElement('div');
     const up = formatSpeed(p.throughput.uploadBps);
     const dn = formatSpeed(p.throughput.downloadBps);
-    const rateBits = [dn ? `↓ ${dn}` : '', up ? `↑ ${up}` : ''].filter(Boolean).join(' · ');
-    const bytesBits = `Sent ${formatBytes(p.bytes.appSent)} · Received ${formatBytes(p.bytes.appReceived)}`;
-    line2.textContent = rateBits ? `${bytesBits} · ${rateBits}` : bytesBits;
+    line2.textContent = `Sent ${formatBytes(p.bytes.appSent)} · Received ${formatBytes(p.bytes.appReceived)}`;
+    for (const [direction, rate] of [['down', dn], ['up', up]]) {
+      if (rate) line2.append(' · ', icon(document, 'arrow-' + direction), ' ' + rate);
+    }
     row.append(title, line1, line2);
     if (p.failure) {
       const failLine = document.createElement('div');
@@ -1359,11 +1066,13 @@ function renderTransport() {
   const waiting = needsCopy || spectator;
   const canPlay = Boolean(st?.you?.canPlayback && hasMedia && !waiting);
   const paused = !hasMedia || st.state?.paused !== false;
-  document.body.classList.toggle('idle-player', waiting || (!hasMedia && !endingActive));
+  document.body.classList.toggle('idle-player', spectator || (!hasMedia && !endingActive));
   $('stage').classList.toggle('ending-active', endingActive);
   $('ending-stage').hidden = !endingActive;
   $('empty-stage').hidden = (hasMedia && !waiting) || endingActive || !currentRoomId;
-  $('empty-title').textContent = waiting ? st.media.title : 'Nothing playing yet';
+  const unsupported = needsCopy && unsupportedDirectFile?.fileId === st.media.fileId;
+  showCodecError(unsupported && unsupportedDirectFile.message);
+  if (!unsupported) $('empty-title').textContent = waiting ? st.media.title : 'Nothing playing yet';
   const activeInfo = st?.media?.fileId ? direct.getFileTransferInfo(st.media.fileId) : null;
   const watchBtn = $('direct-watch');
   const retryBtn = $('direct-retry');
@@ -1378,39 +1087,13 @@ function renderTransport() {
   copyBtn.className = 'primary';
   $('empty-share').hidden = Boolean(needsCopy && (activeInfo?.role === 'offered' || activeInfo?.role === 'receiver'));
 
-  if (needsCopy) {
+  if (unsupported) {
+    $('empty-share').hidden = true;
+  } else if (needsCopy) {
     if (activeInfo?.role === 'receiver') {
-      const sender = activeInfo.senderName || 'sender';
-      const sourceCount = activeInfo.activeSourceCount || activeInfo.connectedSourceCount || 0;
-      const fromText = sourceCount >= 2 ? `${sourceCount} viewers` : (!activeInfo.originOnline && sourceCount === 1 ? '1 viewer' : sender);
-      if (activeInfo.status === 'failed') {
-        $('empty-hint').textContent = activeInfo.error || mediaError || `Couldn’t connect to ${sender}.`;
-        retryBtn.hidden = false;
-        copyBtn.className = 'quiet';
-      } else if (activeInfo.status === 'reconnecting') {
-        $('empty-hint').textContent =
-          activeInfo.retryAttempt > 0 && activeInfo.maxRetries > 0
-            ? `Reconnecting to ${sender} (${activeInfo.retryAttempt}/${activeInfo.maxRetries})…`
-            : `Reconnecting to ${sender}…`;
-        copyBtn.className = 'quiet';
-      } else if (activeInfo.status === 'waiting-missing') {
-        $('empty-hint').textContent = activeInfo.cachedBytes > 0
-          ? `Waiting for missing pieces… (${formatBytes(activeInfo.cachedBytes)} cached)`
-          : 'Waiting for missing pieces…';
-        copyBtn.className = 'primary';
-      } else if (activeInfo.status === 'waiting-source' || activeInfo.status === 'sender-unavailable') {
-        $('empty-hint').textContent = activeInfo.cachedBytes > 0
-          ? `${activeInfo.originOnline ? `Waiting for ${sender}…` : 'Waiting for a source…'} (${formatBytes(activeInfo.cachedBytes)} cached)`
-          : (activeInfo.originOnline ? `Waiting for ${sender}…` : 'Waiting for a source…');
-        copyBtn.className = 'primary';
-      } else {
-        const pct = Math.round(activeInfo.percent || 0);
-        const speed = formatSpeed(activeInfo.downloadBps);
-        $('empty-hint').textContent = activeInfo.cachedBytes > 0
-          ? `Loading from ${fromText}… ↓ ${pct}%${speed ? ' · ' + speed : ''}`
-          : `Connecting to ${fromText}…`;
-        copyBtn.className = 'quiet';
-      }
+      $('empty-hint').textContent = receiverHint(activeInfo, mediaError);
+      retryBtn.hidden = activeInfo.status !== 'failed';
+      copyBtn.className = 'quiet';
     } else if (activeInfo?.role === 'offered' && direct.capable) {
       const sender = activeInfo.senderName || 'A viewer';
       const sizeBit = activeInfo.totalBytes ? ` · ${formatBytes(activeInfo.totalBytes)}` : '';
@@ -1464,7 +1147,8 @@ function renderTransport() {
     $('viewers').textContent = count === 1 ? '1 watching' : `${count} watching`;
     const blockers = (st.readiness?.blockers || []).filter(Boolean);
     const blockerNames = blockers.join(', ');
-    if (mediaError) $('ready-status').textContent = mediaError;
+    if (unsupported) $('ready-status').textContent = '';
+    else if (mediaError) $('ready-status').textContent = mediaError;
     else if (timedOut) {
       $('ready-status').textContent = st.readiness?.canStart
         ? (blockerNames ? `Waiting on ${blockerNames} — press Play to start anyway` : 'Press Play to start')
@@ -1573,23 +1257,7 @@ function renderRoomState(st) {
 }
 
 function renderRosterSpeeds(st) {
-  const roster = $('room-participants');
-  if (!roster || !st?.viewers?.length) return;
-  for (const v of st.viewers) {
-    const row = roster.querySelector(`.room-person[data-viewer="${CSS.escape(v.viewerId)}"]`);
-    if (!row) continue;
-    const speedEl = row.querySelector('.wn-viewer-speed');
-    if (!speedEl) continue;
-    const badge = direct.getViewerTransferBadge(v, st);
-    let label = '';
-    if (badge) {
-      if (badge.dir === 'both') label = `↓ ${formatSpeed(badge.downBps)} · ↑ ${formatSpeed(badge.upBps)}`;
-      else if (badge.dir === 'complete') label = '✓';
-      else label = `${badge.dir === 'up' ? '↑' : '↓'} ${formatSpeed(badge.bps)}`;
-    }
-    if (speedEl.textContent !== label) speedEl.textContent = label;
-    speedEl.hidden = !label;
-  }
+  renderTransferSpeeds(direct, st, $('room-participants'), 'viewerId');
 }
 
 function renderRoster(st) {
@@ -1636,10 +1304,6 @@ function renderRoster(st) {
     nameText.textContent = v.userId === st.you?.userId ? `${v.name} (you)` : v.name;
     nameCell.append(nameText);
 
-    const speedCell = document.createElement('span');
-    speedCell.className = 'wn-viewer-speed';
-    speedCell.hidden = true;
-
     const readyCell = document.createElement('span');
     readyCell.className = 'room-roster-sync-quality';
     const dot = document.createElement('span');
@@ -1647,7 +1311,7 @@ function renderRoster(st) {
     dot.title = ready ? 'Ready' : 'Loading';
     readyCell.append(dot);
 
-    row.append(roleCell, nameCell, speedCell, readyCell);
+    row.append(roleCell, nameCell, readyCell);
 
     if (canKick) {
       const more = document.createElement('button');
@@ -1658,15 +1322,12 @@ function renderRoster(st) {
       more.setAttribute('aria-haspopup', 'menu');
       more.setAttribute('aria-expanded', 'false');
       setBtn(more, 'dots');
-      more.onclick = () => openActionMenu(more, [
-        {
-          label: `Kick ${v.name}`,
-          icon: 'karate',
-          danger: true,
-          onSelect: () => roomClient?.sendCommand('room.kick', { userId: v.userId }),
-        },
-      ], { label: `${v.name} actions` });
       row.append(more);
+      roomMenu(more, `${v.name} actions`, panel => {
+        appendAction(panel, `Kick ${v.name}`, 'karate', () =>
+          roomClient?.sendCommand('room.kick', { userId: v.userId }),
+        ).classList.add('is-danger');
+      });
     }
     return row;
   });
@@ -1791,25 +1452,7 @@ function initEndingStage() {
   add.onclick = () => openFileDialog({ inRoom: true });
   actions.append(startNowBtn, cancelBtn, watchAgainBtn, browseBtn, add);
 
-  const transferBar = document.createElement('div');
-  transferBar.id = 'ending-transfer-bar';
-  transferBar.className = 'wn-ending-transfer';
-  transferBar.hidden = true;
-  const transferText = document.createElement('span');
-  transferText.id = 'ending-transfer-text';
-  transferText.className = 'wn-ending-transfer-text';
-  const transferMenu = document.createElement('button');
-  transferMenu.id = 'ending-transfer-menu';
-  transferMenu.type = 'button';
-  transferMenu.className = 'icon-button wn-media-menu-btn';
-  transferMenu.ariaLabel = 'File options';
-  transferMenu.title = 'File options';
-  transferMenu.setAttribute('aria-haspopup', 'menu');
-  transferMenu.setAttribute('aria-expanded', 'false');
-  setBtn(transferMenu, 'dots');
-  transferBar.append(transferText, transferMenu);
-
-  body.append(kicker, title, subtitle, summary, actions, transferBar);
+  body.append(kicker, title, subtitle, summary, actions);
   container.replaceChildren(backdrop, header, playWrap, status, body);
 
   playBtn.onclick = () => {
@@ -2066,6 +1709,7 @@ function resetLocalFileUI() {
 }
 
 function resetMedia() {
+  unsupportedDirectFile = null;
   mediaWork.abort();
   mediaWork = new AbortController();
   activeResolved = null;
@@ -2200,7 +1844,7 @@ function initPlexServers(pending) {
 }
 
 function teardownRoom({ renderOutside = true } = {}) {
-  closeActionMenu();
+  document.querySelectorAll('.room-tools-menu:popover-open').forEach(panel => panel.hidePopover());
   if (pipWindow) { try { pipWindow.close(); } catch {} pipWindow = null; }
   stopEndingTicker();
   endingArtController?.abort();
@@ -2725,113 +2369,39 @@ $('room-reconnect').onclick = () => roomClient?.reconnect();
 $('empty-browse').onclick = focusLibrary;
 $('library-top').onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
 
-function openInviteMenu(trigger) {
-  if (!currentRoomId) return;
-  const url = `${location.origin}/r/${currentRoomId}`;
-  const items = [
-    {
-      label: 'Copy invite link',
-      icon: 'copy',
-      onSelect: async () => {
-        try {
-          await navigator.clipboard?.writeText(url);
-          uburoomPopover.show(trigger, { text: 'Invite link copied.', state: 'success' });
-        } catch {
-          void shareDialog.open(currentRoomId, trigger);
-        }
-      },
-    },
-    ...(navigator.share
-      ? [{
-          label: 'Share…',
-          icon: 'share',
-          onSelect: () => { void navigator.share({ title: 'WatchNight', url }).catch(() => {}); },
-        }]
-      : []),
-    {
-      label: 'Link & QR code…',
-      icon: 'external-link',
-      onSelect: () => { void shareDialog.open(currentRoomId, trigger); },
-    },
-  ];
-  openActionMenu(trigger, items, { label: 'Invite to room' });
+for (const trigger of [$('room-invite'), $('empty-share')]) {
+  roomMenu(trigger, 'Invite to room', panel => {
+    const url = `${location.origin}/r/${currentRoomId}`;
+    appendAction(panel, 'Copy invite link', 'copy', async () => {
+      try {
+        await navigator.clipboard.writeText(url);
+        uburoomPopover.show(trigger, { text: 'Invite link copied.', state: 'success' });
+      } catch {
+        void shareDialog.open(currentRoomId, trigger);
+      }
+    });
+    if (navigator.share) appendAction(panel, 'Share…', 'share', () =>
+      navigator.share({ title: 'WatchNight', url }).catch(() => {}));
+    appendAction(panel, 'Link & QR code…', 'external-link', () => shareDialog.open(currentRoomId, trigger));
+  });
 }
 
-$('upload-settings').onclick = () => {
-  const items = [];
-  if (direct.hasReceiveConsent() || direct.getContributeConsent()) {
-    items.push({
-      type: 'switch',
-      label: 'Help share with this room',
-      checked: direct.getContributeConsent(),
-      onChange: enabled => {
-        rememberHelpShare(enabled);
-        $('empty-contribute-toggle').checked = enabled;
-        direct.setContributeConsent(enabled);
-      },
-    });
-  }
-  const curLimit = direct.getUploadLimitBps();
-  const limitOptions = UPLOAD_LIMIT_PRESETS.map(p => ({ label: p.label, value: p.bps }));
-  if (curLimit > 0 && !limitOptions.some(o => o.value === curLimit)) {
-    limitOptions.push({ label: formatUploadLimit(curLimit), value: curLimit });
-  }
-  items.push({
-    type: 'select',
-    label: 'Upload limit',
-    value: curLimit,
-    options: limitOptions,
-    onChange: val => direct.setUploadLimitBps(Number(val) || 0),
-  });
-  openActionMenu($('upload-settings'), items, { label: 'Upload settings' });
-};
-
-function openRoomMenu(trigger) {
+roomMenu($('room-menu-btn'), 'Room options', panel => {
   const st = roomClient?.getState();
-  if (!currentRoomId || !st) return;
-  const items = [];
-  if (st.you?.isCreator) {
-    items.push({
-      type: 'switch',
-      label: 'Everyone can control',
-      checked: Boolean(st.allHosts),
-      onChange: enabled => roomClient?.sendCommand('room.allHosts', { enabled }),
-    });
+  if (st?.you?.isCreator) {
+    const row = document.createElement('label');
+    row.className = 'direct-setting';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.role = 'menuitemcheckbox';
+    input.className = 'watch-switch watch-switch-small';
+    input.checked = Boolean(st.allHosts);
+    input.onchange = () => roomClient?.sendCommand('room.allHosts', { enabled: input.checked });
+    row.append('Everyone can control', input);
+    panel.append(row);
   }
-  if (fileSession(st) && direct.capable) {
-    items.push({
-      type: 'switch',
-      label: 'Preload upcoming files',
-      checked: direct.getPreloadEnabled(),
-      onChange: enabled => direct.setPreloadEnabled(enabled),
-    });
-    if (direct.hasReceiveConsent()) {
-      items.push({
-        label: 'Stop receiving shared files',
-        icon: 'wifi-off',
-        onSelect: () => direct.setReceiveConsent(false),
-      });
-    } else if (direct.hasAnyRemoteShare()) {
-      items.push({
-        label: 'Receive shared files',
-        icon: 'download',
-        onSelect: () => direct.setReceiveConsent(true),
-      });
-    }
-  }
-  if (items.length) items.push({ type: 'divider' });
-  items.push({
-    label: 'Leave room',
-    icon: 'logout',
-    danger: true,
-    onSelect: () => leaveRoom(),
-  });
-  openActionMenu(trigger, items, { label: 'Room options' });
-}
-
-$('room-invite').onclick = () => openInviteMenu($('room-invite'));
-$('room-menu-btn').onclick = () => openRoomMenu($('room-menu-btn'));
-$('empty-share').onclick = () => openInviteMenu($('empty-share'));
+  appendAction(panel, 'Leave room', 'logout', () => leaveRoom()).classList.add('is-danger');
+});
 
 function togglePlay() {
   if ($('stage').classList.contains('blocked')) {

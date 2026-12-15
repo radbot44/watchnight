@@ -108,6 +108,8 @@ export function stageAssets() {
     'theme.js',
     'trace.js',
     'watch-controls.js',
+    'watch-direct-ui.js',
+    'watch-menu.js',
     'watch-dialogs.js',
     'watch-popover.js',
     'watch-share.js',
@@ -154,6 +156,7 @@ export function stageAssets() {
     'styles/account.css',
     'styles/library.css',
     'styles/queue.css',
+    'styles/direct.css',
     'styles/layout.css',
     'styles/exceptions.css',
   ].map(rel => readFileSync(join(upWeb, rel), 'utf8')).join('\n');

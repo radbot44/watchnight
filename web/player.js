@@ -281,12 +281,12 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         canvas,
         source,
         () => opts.getTarget?.() ?? startPos,
-        message => {
+        (message, error) => {
           if (gen !== loadGen) return;
           if (!localFile && quality === 'direct' && resolved) {
             void open(resolved, { ...opts, quality: '720p4', audioId, subtitleId, subtitleMode, startAt: opts.getTarget?.() ?? startPos });
           } else {
-            onError?.(message || 'Playback failed.');
+            onError?.(message || 'Playback failed.', error);
           }
         },
         buildUbuOptions(gen, opts, resolved),
