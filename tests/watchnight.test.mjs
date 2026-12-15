@@ -1313,7 +1313,7 @@ test('direct.js: stop sharing resists failed stop/stale snapshots, clearFileCach
           }
           if (action === 'file.share') {
             return await new Promise(resolve => {
-              resolvePendingShare = () => resolve({ ok: true, shareId: 's-late' });
+              resolvePendingShare = (shareId = 's-late') => resolve({ ok: true, shareId });
             });
           }
           return { ok: true };
@@ -1368,6 +1368,22 @@ test('direct.js: stop sharing resists failed stop/stale snapshots, clearFileCach
     await new Promise(r => setTimeout(r, 20));
     assert.equal(direct.getFileTransferInfo('f1'), null);
     assert.ok(commands.some(c => c.action === 'file.stop' && c.args.shareId === 's-late'));
+
+    // A new socket can reclaim the original verified grant without replacing it.
+    const signer = await direct.prepareOriginSigner();
+    await direct.registerConsentedFile('f1', file1, { shareId: 's2', signer });
+    direct.onConnectionLost();
+    currentState = {
+      ...currentState, revision: 4, you: { ...currentState.you, peerId: 'peer-rejoined' },
+      directShares: [{ id: 's2', fileId: 'f1', source: '', originKey: signer.originKey }],
+    };
+    resolvePendingShare = null;
+    direct.update(currentState);
+    direct.update(currentState);
+    for (let i = 0; !resolvePendingShare && i < 100; i++) await new Promise(r => setTimeout(r, 5));
+    assert.ok(resolvePendingShare);
+    assert.equal(commands.filter(c => c.action === 'file.share' && c.args.originKey === signer.originKey).length, 1);
+    resolvePendingShare('s2');
   }
 
   // --- 2 & 4. Receiver clearFileCache does not re-download, and disconnectFile stays scoped to one file ---

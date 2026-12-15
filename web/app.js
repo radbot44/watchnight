@@ -19,7 +19,7 @@ import { IS_MOBILE, QUALITIES, SUPPORTS_WEBCODECS, createWatchPlayer } from './p
 import { probeLocalFile } from '/ubuplayer.js';
 import { createRoomClient } from './room.js';
 import { UPLOAD_LIMIT_PRESETS, formatBytes, formatSpeed, formatUploadLimit, mountDirect } from './direct.js';
-import { startup } from './startup.js';
+import { startup, helpSharePreference, rememberHelpShare } from './startup.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PREFS_KEY = 'watchnight.playerPrefs';
@@ -302,6 +302,7 @@ function openActionMenu(trigger, items, { label = 'Actions' } = {}) {
       return;
     }
     if (!focusables.length) return;
+    if (ev.target.tagName === 'SELECT') return;
     const idx = focusables.indexOf(document.activeElement);
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
@@ -766,154 +767,77 @@ function buildMediaActionItems(item) {
   return items;
 }
 
-function renderNowPlayingTransfer() {
-  const st = roomClient?.getState();
-  const box = $('queue-content')?.querySelector('.queue-now-playing');
-  if (!box) return;
-  const media = st?.media;
-  let strip = box.querySelector('.wn-now-transfer');
-  if (!media?.fileId) {
-    strip?.remove();
-    return;
-  }
-  const info = direct.getFileTransferInfo(media.fileId);
-  const copy = localCopies.get(media.fileId);
+function renderFileStatus(row, item, current) {
+  const actions = row.querySelector('.queue-entry-actions');
+  if (!actions) return;
+  const className = current ? 'wn-now-transfer' : 'wn-queue-file-row';
+  let strip = actions.querySelector('.' + className);
   if (!strip) {
     strip = document.createElement('div');
-    strip.className = 'wn-now-transfer';
-
-    const bar = document.createElement('div');
-    bar.className = 'wn-transfer-bar';
-    bar.hidden = true;
-    const fill = document.createElement('div');
-    fill.className = 'wn-transfer-fill';
-    bar.append(fill);
-
-    const statusLine = document.createElement('div');
-    statusLine.className = 'wn-transfer-status-row';
-    const statusText = document.createElement('span');
-    statusText.className = 'wn-transfer-status';
-    const inlineAction = document.createElement('button');
-    inlineAction.type = 'button';
-    inlineAction.className = 'wn-inline-action';
-    inlineAction.hidden = true;
-    statusLine.append(statusText, inlineAction);
-
-    const foot = document.createElement('div');
-    foot.className = 'wn-transfer-foot';
-    const sourceText = document.createElement('span');
-    sourceText.className = 'wn-transfer-source';
-    const menuBtn = document.createElement('button');
-    menuBtn.type = 'button';
-    menuBtn.className = 'icon-button wn-media-menu-btn';
-    menuBtn.ariaLabel = 'File options';
-    menuBtn.title = 'File options';
-    menuBtn.setAttribute('aria-haspopup', 'menu');
-    menuBtn.setAttribute('aria-expanded', 'false');
-    setBtn(menuBtn, 'dots');
-    foot.append(sourceText, menuBtn);
-
-    strip.append(bar, statusLine, foot);
-    const body = box.querySelector('.queue-now-playing-body');
-    if (body) body.append(strip);
-    else box.append(strip);
+    strip.className = className;
+    const status = document.createElement('span');
+    status.className = current ? 'wn-transfer-status' : 'wn-queue-file-status';
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = 'wn-inline-action';
+    const menu = document.createElement('button');
+    menu.type = 'button';
+    menu.className = 'icon-button wn-media-menu-btn';
+    menu.title = 'File options';
+    menu.setAttribute('aria-haspopup', 'menu');
+    menu.setAttribute('aria-expanded', 'false');
+    setBtn(menu, 'dots');
+    strip.append(status, action, menu);
+    actions.prepend(strip);
   }
+  const [status, action, menu] = strip.children;
+  menu.ariaLabel = 'Options for ' + item.title;
+  menu.onclick = () => openActionMenu(menu, buildMediaActionItems(item), { label: menu.ariaLabel });
 
-  const bar = strip.querySelector('.wn-transfer-bar');
-  const fill = strip.querySelector('.wn-transfer-fill');
-  const statusText = strip.querySelector('.wn-transfer-status');
-  const inlineAction = strip.querySelector('.wn-inline-action');
-  const sourceText = strip.querySelector('.wn-transfer-source');
-  const menuBtn = strip.querySelector('.wn-media-menu-btn');
-  menuBtn.onclick = () => openActionMenu(menuBtn, buildMediaActionItems(media), { label: `${media.title} options` });
-
-  inlineAction.hidden = true;
-  inlineAction.onclick = null;
-  bar.hidden = true;
-  strip.dataset.state = info?.status || (copy ? 'local' : 'none');
-
-  if (info?.role === 'sender') {
-    const n = info.connectedViewers || 0;
-    const speed = formatSpeed(info.uploadBps);
-    const countLabel = n === 1 ? '1 viewer' : n > 1 ? `${n} viewers` : 'room';
-    statusText.textContent = '';
-    sourceText.textContent = speed ? `↑ Sharing with ${countLabel} · ${speed}` : `↑ Sharing with ${countLabel}`;
-  } else if (info?.role === 'receiver') {
-    const senderName = info.senderName || 'sender';
-    const downSpeed = formatSpeed(info.downloadBps);
-    const upSpeed = formatSpeed(info.uploadBps);
-    const pct = Math.max(0, Math.min(100, Math.round(info.percent || 0)));
-    const sourceCount = info.activeSourceCount || info.connectedSourceCount || 0;
-    const sourceSummary =
-      sourceCount >= 2
-        ? `Receiving from ${sourceCount} viewers`
-        : !info.originOnline && sourceCount === 1
-          ? 'Receiving from 1 viewer'
-          : `From ${senderName}`;
-    if (info.complete) {
-      bar.hidden = false;
-      fill.style.width = '100%';
-      statusText.textContent = upSpeed ? `✓ Available locally · ↑ ${upSpeed}` : '✓ Available locally';
-      sourceText.textContent = info.contributing && upSpeed ? 'Helping share with room' : `From ${senderName}`;
-    } else if (info.status === 'failed') {
-      bar.hidden = info.cachedBytes === 0;
-      fill.style.width = `${pct}%`;
-      statusText.textContent = 'Connection failed ·';
-      inlineAction.textContent = 'Retry';
-      inlineAction.hidden = false;
-      inlineAction.onclick = () => direct.retryFile(media.fileId);
-      sourceText.textContent = `From ${senderName}`;
-    } else if (info.status === 'reconnecting') {
-      bar.hidden = info.cachedBytes === 0;
-      fill.style.width = `${pct}%`;
-      const retryNote =
-        info.retryAttempt > 0 && info.maxRetries > 0
-          ? `Reconnecting (${info.retryAttempt}/${info.maxRetries})…`
-          : `Reconnecting to ${senderName}…`;
-      statusText.textContent = retryNote;
-      sourceText.textContent = `From ${senderName}`;
-    } else if (info.status === 'waiting-missing') {
-      bar.hidden = info.cachedBytes === 0;
-      fill.style.width = `${pct}%`;
-      statusText.textContent = 'Waiting for missing pieces…';
-      sourceText.textContent = info.cachedBytes > 0 && info.totalBytes > 0
-        ? `${formatBytes(info.cachedBytes)} / ${formatBytes(info.totalBytes)} cached`
-        : `From ${senderName}`;
-    } else if (info.status === 'waiting-source' || info.status === 'sender-unavailable') {
-      bar.hidden = info.cachedBytes === 0;
-      fill.style.width = `${pct}%`;
-      statusText.textContent = info.originOnline ? `Waiting for ${senderName}…` : 'Waiting for a source…';
-      sourceText.textContent = info.cachedBytes > 0 && info.totalBytes > 0
-        ? `${formatBytes(info.cachedBytes)} / ${formatBytes(info.totalBytes)} cached`
-        : `From ${senderName}`;
-    } else if (info.status === 'connecting' && info.cachedBytes === 0) {
-      statusText.textContent = `Connecting to ${senderName}…`;
-      sourceText.textContent = `From ${senderName}`;
-    } else {
-      bar.hidden = false;
-      fill.style.width = `${pct}%`;
-      const sizePart = info.totalBytes > 0
-        ? `${formatBytes(info.cachedBytes)} / ${formatBytes(info.totalBytes)}`
-        : `${pct}%`;
-      const downPart = downSpeed ? `↓ ${sizePart} · ${downSpeed}` : `↓ ${sizePart}`;
-      statusText.textContent = upSpeed ? `${downPart} · ↑ ${upSpeed}` : downPart;
-      sourceText.textContent = sourceSummary;
+  const id = item.fileId;
+  const info = direct.getFileTransferInfo(id);
+  const copy = localCopies.get(id);
+  let label = '';
+  let button = '';
+  let run = null;
+  strip.dataset.state = info?.status || 'local';
+  status.title = '';
+  if (info?.role === 'sender') label = '↑ Sharing';
+  else if (copy) label = 'Local copy';
+  else if (info?.role === 'receiver') {
+    if (info.totalBytes) status.title = formatBytes(info.cachedBytes) + ' / ' + formatBytes(info.totalBytes);
+    if (info.complete) label = current ? '✓ Available locally' : '✓ Ready';
+    else if (info.status === 'failed') {
+      button = 'Retry';
+      run = () => direct.retryFile(id);
+    } else if (info.status === 'reconnecting') label = 'Reconnecting…';
+    else if (info.status === 'waiting-missing') label = 'Waiting for pieces';
+    else if (['waiting-source', 'sender-unavailable'].includes(info.status)) label = 'Waiting for source';
+    else if (info.cachedBytes) {
+      const percent = Math.min(99, Math.floor(info.percent || 0));
+      label = percent ? '↓ ' + percent + '%' : '↓ <1%';
     }
-  } else if (info?.role === 'offered' && !copy) {
-    statusText.textContent = '';
-    sourceText.textContent = `Shared by ${info.senderName || 'viewer'}`;
-    if (direct.capable) {
-      inlineAction.textContent = 'Watch';
-      inlineAction.hidden = false;
-      inlineAction.onclick = () => direct.watchFromSender(media.fileId);
-    }
-  } else if (copy) {
-    statusText.textContent = '';
-    sourceText.textContent = 'Local copy';
+    else if (current) label = 'Connecting…';
+    else label = direct.getPreloadEnabled() ? 'Queued' : 'Shared';
+  } else if (info?.role === 'offered' && direct.capable) {
+    button = current ? 'Watch' : 'Receive';
+    run = () => direct.watchFromSender(id);
   } else {
-    statusText.textContent = '';
-    sourceText.textContent = 'No copy selected';
+    button = 'Choose copy';
+    run = () => openFileDialog({ media: item, inRoom: true });
   }
+  if (status.textContent !== label) status.textContent = label;
+  action.hidden = !run;
+  if (action.textContent !== button) action.textContent = button;
+  action.onclick = run;
+}
+
+function renderNowPlayingTransfer() {
+  const box = $('queue-content')?.querySelector('.queue-now-playing');
+  if (!box) return;
+  const media = roomClient?.getState()?.media;
+  if (media?.fileId) renderFileStatus(box, media, true);
+  else box.querySelector('.wn-now-transfer')?.remove();
 }
 
 function renderQueueFileRows() {
@@ -921,106 +845,7 @@ function renderQueueFileRows() {
   if (!items?.length) return;
   for (const row of $('queue-content').querySelectorAll('.queue-entry[data-entry-id]')) {
     const item = items.find(entry => entry.id === row.dataset.entryId);
-    if (!item?.fileId) continue;
-    let fileRow = row.querySelector('.wn-queue-file-row');
-    if (!fileRow) {
-      fileRow = document.createElement('div');
-      fileRow.className = 'wn-queue-file-row';
-      const statusWrap = document.createElement('div');
-      statusWrap.className = 'wn-queue-file-status-wrap';
-      const statusLabel = document.createElement('span');
-      statusLabel.className = 'wn-queue-file-status';
-      const miniBar = document.createElement('div');
-      miniBar.className = 'wn-transfer-bar wn-transfer-bar-mini';
-      miniBar.hidden = true;
-      const miniFill = document.createElement('div');
-      miniFill.className = 'wn-transfer-fill';
-      miniBar.append(miniFill);
-      statusWrap.append(statusLabel, miniBar);
-
-      const menuBtn = document.createElement('button');
-      menuBtn.type = 'button';
-      menuBtn.className = 'icon-button wn-media-menu-btn';
-      menuBtn.ariaLabel = `Options for ${item.title}`;
-      menuBtn.title = 'File options';
-      menuBtn.setAttribute('aria-haspopup', 'menu');
-      menuBtn.setAttribute('aria-expanded', 'false');
-      setBtn(menuBtn, 'dots');
-      fileRow.append(statusWrap, menuBtn);
-      row.querySelector('.queue-entry-info')?.append(fileRow);
-    }
-
-    const statusLabel = fileRow.querySelector('.wn-queue-file-status');
-    const miniBar = fileRow.querySelector('.wn-transfer-bar-mini');
-    const miniFill = fileRow.querySelector('.wn-transfer-fill');
-    const menuBtn = fileRow.querySelector('.wn-media-menu-btn');
-    menuBtn.onclick = () => openActionMenu(menuBtn, buildMediaActionItems(item), { label: `${item.title} options` });
-
-    const info = direct.getFileTransferInfo(item.fileId);
-    const copy = localCopies.get(item.fileId);
-    let text = '';
-    let stateAttr = 'none';
-    miniBar.hidden = true;
-
-    if (info?.role === 'sender') {
-      const speed = formatSpeed(info.uploadBps);
-      text = speed ? `↑ ${speed}` : 'Sharing';
-      stateAttr = 'sharing';
-    } else if (copy) {
-      text = 'Local copy';
-      stateAttr = 'local';
-    } else if (info?.role === 'receiver') {
-      const pct = Math.max(0, Math.min(100, Math.round(info.percent || 0)));
-      const speed = formatSpeed(info.downloadBps);
-      if (info.complete) {
-        text = '✓ Ready';
-        stateAttr = 'complete';
-      } else if (info.status === 'preloading' || info.status === 'downloading') {
-        text = speed ? `↓ ${pct}% · ${speed}` : `↓ ${pct}%`;
-        miniBar.hidden = false;
-        miniFill.style.width = `${pct}%`;
-        stateAttr = 'downloading';
-      } else if (info.status === 'failed') {
-        text = 'Failed';
-        stateAttr = 'failed';
-      } else if (info.status === 'reconnecting') {
-        text = 'Reconnecting…';
-        stateAttr = 'waiting';
-      } else if (info.status === 'waiting-missing') {
-        text = info.cachedBytes > 0 ? `${pct}% · Waiting for pieces` : 'Waiting for pieces';
-        stateAttr = 'waiting';
-      } else if (info.status === 'waiting-source' || info.status === 'sender-unavailable') {
-        text = info.cachedBytes > 0 ? `${pct}% cached` : 'Waiting for source';
-        stateAttr = 'waiting';
-      } else {
-        text = direct.getPreloadEnabled() ? 'Waiting' : `From ${info.senderName || 'sender'}`;
-        stateAttr = 'waiting';
-      }
-    } else if (info?.role === 'offered') {
-      text = `From ${info.senderName || 'sender'}`;
-      stateAttr = 'offered';
-    } else {
-      text = 'Choose copy';
-      stateAttr = 'missing';
-    }
-    fileRow.dataset.state = stateAttr;
-    if (statusLabel.textContent !== text) statusLabel.textContent = text;
-    if (stateAttr === 'missing') {
-      statusLabel.role = 'button';
-      statusLabel.tabIndex = 0;
-      statusLabel.onclick = () => openFileDialog({ media: item, inRoom: true });
-      statusLabel.onkeydown = ev => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          openFileDialog({ media: item, inRoom: true });
-        }
-      };
-    } else {
-      statusLabel.removeAttribute('role');
-      statusLabel.removeAttribute('tabindex');
-      statusLabel.onclick = null;
-      statusLabel.onkeydown = null;
-    }
+    if (item?.fileId) renderFileStatus(row, item, false);
   }
 }
 
@@ -1060,6 +885,12 @@ function renderTransferSurfaces() {
   renderQueueFileRows();
   renderEndingTransfer();
   if (st) renderRosterSpeeds(st);
+  $('upload-settings').hidden = !fileSession(st) || !direct.capable;
+  const limit = direct.getUploadLimitBps();
+  const cap = UPLOAD_LIMIT_PRESETS.find(p => p.bps === limit)?.label || formatUploadLimit(limit);
+  const summary = direct.hasReceiveConsent() && !direct.getContributeConsent() && !direct.isSharing()
+    ? 'Off' : cap;
+  if ($('upload-summary').textContent !== summary) $('upload-summary').textContent = summary;
 }
 
 new MutationObserver(records => {
@@ -1297,6 +1128,7 @@ $('direct-watch').onclick = () => {
   const contribRow = $('empty-contribute-row');
   const contribToggle = $('empty-contribute-toggle');
   const contribute = contribRow && !contribRow.hidden && contribToggle ? Boolean(contribToggle.checked) : undefined;
+  if (fileId && contribute !== undefined) rememberHelpShare(contribute);
   if (fileId) direct.watchFromSender(fileId, contribute !== undefined ? { contribute } : {});
 };
 $('direct-retry').onclick = () => {
@@ -2406,6 +2238,7 @@ function enterRoom(roomId, { push = true, copy = null, autoReceive = false, cont
   teardownRoom({ renderOutside: false });
   currentRoomId = roomId;
   if (copy?.fileId) localCopies.set(copy.fileId, copy);
+  $('empty-contribute-toggle').checked = autoReceive ? contribute : helpSharePreference();
   if (autoReceive) direct.setReceiveConsent(true, { connectNow: false, contribute: Boolean(contribute) });
   const entry = startup.enterRoom();
   roomWork.signal.addEventListener('abort', entry.cancel, { once: true });
@@ -2921,6 +2754,35 @@ function openInviteMenu(trigger) {
   openActionMenu(trigger, items, { label: 'Invite to room' });
 }
 
+$('upload-settings').onclick = () => {
+  const items = [];
+  if (direct.hasReceiveConsent() || direct.getContributeConsent()) {
+    items.push({
+      type: 'switch',
+      label: 'Help share with this room',
+      checked: direct.getContributeConsent(),
+      onChange: enabled => {
+        rememberHelpShare(enabled);
+        $('empty-contribute-toggle').checked = enabled;
+        direct.setContributeConsent(enabled);
+      },
+    });
+  }
+  const curLimit = direct.getUploadLimitBps();
+  const limitOptions = UPLOAD_LIMIT_PRESETS.map(p => ({ label: p.label, value: p.bps }));
+  if (curLimit > 0 && !limitOptions.some(o => o.value === curLimit)) {
+    limitOptions.push({ label: formatUploadLimit(curLimit), value: curLimit });
+  }
+  items.push({
+    type: 'select',
+    label: 'Upload limit',
+    value: curLimit,
+    options: limitOptions,
+    onChange: val => direct.setUploadLimitBps(Number(val) || 0),
+  });
+  openActionMenu($('upload-settings'), items, { label: 'Upload settings' });
+};
+
 function openRoomMenu(trigger) {
   const st = roomClient?.getState();
   if (!currentRoomId || !st) return;
@@ -2934,26 +2796,6 @@ function openRoomMenu(trigger) {
     });
   }
   if (fileSession(st) && direct.capable) {
-    if (direct.hasReceiveConsent() || direct.getContributeConsent()) {
-      items.push({
-        type: 'switch',
-        label: 'Help share with this room',
-        checked: direct.getContributeConsent(),
-        onChange: enabled => direct.setContributeConsent(enabled),
-      });
-    }
-    const curLimit = direct.getUploadLimitBps();
-    const limitOptions = UPLOAD_LIMIT_PRESETS.map(p => ({ label: p.label, value: p.bps }));
-    if (curLimit > 0 && !limitOptions.some(o => o.value === curLimit)) {
-      limitOptions.push({ label: formatUploadLimit(curLimit), value: curLimit });
-    }
-    items.push({
-      type: 'select',
-      label: 'Upload limit',
-      value: curLimit,
-      options: limitOptions,
-      onChange: val => direct.setUploadLimitBps(Number(val) || 0),
-    });
     items.push({
       type: 'switch',
       label: 'Preload upcoming files',

@@ -780,64 +780,6 @@
     margin: var(--space-4) var(--space-6);
   }
 
-  /* Now Playing, Queue, and End Screen transfer progress & contextual menu */
-  .wn-now-transfer {
-    margin-top: var(--space-8);
-    display: grid;
-    gap: var(--space-4);
-  }
-  .wn-transfer-bar {
-    width: 100%;
-    height: 4px;
-    border-radius: var(--radius-pill);
-    background: color-mix(in srgb, var(--border) 85%, transparent);
-    overflow: hidden;
-  }
-  .wn-transfer-bar[hidden] {
-    display: none;
-  }
-  .wn-transfer-bar-mini {
-    height: 3px;
-    margin-top: var(--space-3);
-    max-width: 160px;
-  }
-  .wn-transfer-fill {
-    height: 100%;
-    width: 0%;
-    border-radius: inherit;
-    background: var(--primary);
-    transition: width 0.2s ease;
-  }
-  .wn-now-transfer[data-state='complete'] .wn-transfer-fill,
-  .wn-queue-file-row[data-state='complete'] .wn-transfer-fill {
-    background: var(--success);
-  }
-  .wn-transfer-status-row {
-    display: flex;
-    align-items: center;
-    gap: var(--space-6);
-    min-width: 0;
-  }
-  .wn-transfer-status-row:has(.wn-transfer-status:empty):has(.wn-inline-action[hidden]) {
-    display: none;
-  }
-  .wn-transfer-status {
-    font-size: var(--font-size-12);
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .wn-now-transfer[data-state='complete'] .wn-transfer-status,
-  .wn-queue-file-row[data-state='complete'] .wn-queue-file-status {
-    color: var(--success);
-    font-weight: 600;
-  }
-  .wn-now-transfer[data-state='failed'] .wn-transfer-status,
-  .wn-queue-file-row[data-state='failed'] .wn-queue-file-status {
-    color: var(--error);
-  }
   .wn-inline-action {
     background: none;
     border: 0;
@@ -855,71 +797,68 @@
     background: var(--hover);
     text-decoration: underline;
   }
-  .wn-inline-action[hidden] {
-    display: none;
-  }
-  .wn-transfer-foot {
+  /* Upload controls and compact file statuses */
+  #upload-settings:not([hidden]) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-8);
-    min-width: 0;
+    width: 100%;
+    padding: var(--space-8) var(--space-10);
+    margin-top: var(--space-8);
+    border-radius: var(--radius-8);
+    background: var(--elevated);
+    color: var(--text);
+    font-size: var(--font-size-13);
   }
-  .wn-transfer-source {
+  #upload-summary {
+    color: var(--muted);
+  }
+  #upload-summary::after {
+    content: ' ›';
+    margin-left: var(--space-6);
+  }
+  #upload-settings:hover, #upload-settings[aria-expanded='true'] {
+    background: var(--hover);
+  }
+  .queue-entry-actions:has(.wn-now-transfer, .wn-queue-file-row) .queue-entry-caption {
+    display: none;
+  }
+  .wn-now-transfer, .wn-queue-file-row {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    gap: var(--space-4);
     font-size: var(--font-size-12);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
-    min-width: 0;
+  }
+  .wn-transfer-status, .wn-queue-file-status {
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
+  }
+  :is(.wn-now-transfer, .wn-queue-file-row)[data-state='complete'] {
+    color: var(--success);
+  }
+  .queue-entry-actions .wn-inline-action {
+    width: auto;
+    padding-inline: 0;
+    color: var(--accent-text);
+    font-size: inherit;
+  }
+  .queue-entry-actions .wn-inline-action[hidden] {
+    display: none;
   }
   .wn-media-menu-btn {
+    margin-left: auto;
     flex: none;
-    min-width: 28px;
-    min-height: 28px;
-    width: 28px;
-    height: 28px;
-    padding: var(--space-3);
     background: transparent;
-    border-radius: var(--radius-8);
     color: var(--muted);
-  }
-  .wn-media-menu-btn:hover {
-    background: var(--hover);
-    color: var(--text);
   }
   .wn-media-menu-btn svg {
     width: 18px;
     height: 18px;
-  }
-  .wn-queue-file-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-6);
-    margin-top: var(--space-2);
-    min-width: 0;
-  }
-  .wn-queue-file-status-wrap {
-    flex: 1;
-    min-width: 0;
-  }
-  .wn-queue-file-status {
-    display: block;
-    font-size: var(--font-size-12);
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .wn-queue-file-row[data-state='missing'] .wn-queue-file-status {
-    color: var(--accent-text);
-    cursor: pointer;
-  }
-  .wn-queue-file-row[data-state='missing'] .wn-queue-file-status:hover {
-    text-decoration: underline;
   }
   .wn-ending-transfer {
     display: inline-flex;

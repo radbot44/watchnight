@@ -1,4 +1,4 @@
-import { startup } from './startup.js';
+import { startup, helpSharePreference, rememberHelpShare } from './startup.js';
 import { ubunym } from '/shared/ubumfa.mjs';
 
 const $ = id => document.getElementById(id);
@@ -100,7 +100,8 @@ if (document.documentElement.dataset.signedIn) {
       try {
         const app = await loadApp();
         if (inviteFile?.shared) {
-          const contribute = Boolean(inviteContributeToggle ? inviteContributeToggle.checked : true);
+          const contribute = Boolean(inviteContributeToggle?.checked);
+          rememberHelpShare(contribute);
           app.joinAsGuest({ code, name, autoReceive: true, contribute });
         } else {
           invitePrimary.disabled = false;
@@ -248,7 +249,7 @@ if (document.documentElement.dataset.signedIn) {
             invitePrimary.disabled = false;
           }
           if (inviteContributeRow) inviteContributeRow.hidden = false;
-          if (inviteContributeToggle) inviteContributeToggle.checked = true;
+          if (inviteContributeToggle) inviteContributeToggle.checked = helpSharePreference();
           if (discEl) {
             discEl.textContent = file.shared.swarm
               ? 'Direct peer-to-peer transfer within this room. Direct connections can reveal your IP address.'

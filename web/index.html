@@ -165,7 +165,7 @@
                     <div id="invite-contribute-row" class="wn-share-toggle-box wn-invite-contribute-box" hidden>
                       <label class="wn-share-toggle-head">
                         <span class="wn-share-toggle-label">Help share with this room</span>
-                        <input id="invite-contribute-toggle" type="checkbox" role="switch" class="watch-switch" checked />
+                        <input id="invite-contribute-toggle" type="checkbox" role="switch" class="watch-switch" />
                       </label>
                       <p class="hint">Uses your upload bandwidth while watching.</p>
                     </div>
@@ -253,7 +253,7 @@
                 <div id="empty-contribute-row" class="wn-empty-contribute" hidden>
                   <label class="wn-share-toggle-head">
                     <span class="wn-share-toggle-label">Help share with this room</span>
-                    <input id="empty-contribute-toggle" type="checkbox" role="switch" class="watch-switch watch-switch-small" checked />
+                    <input id="empty-contribute-toggle" type="checkbox" role="switch" class="watch-switch watch-switch-small" />
                   </label>
                   <p class="hint">Uses your upload bandwidth while watching.</p>
                 </div>
@@ -636,6 +636,10 @@
                   <div class="room-panel-roster-frame room-roster-frame">
                     <div id="room-participants" class="room-participants room-roster" tabindex="0" aria-label="Viewers"></div>
                   </div>
+                  <button id="upload-settings" type="button" aria-haspopup="menu" aria-expanded="false" hidden>
+                    <span>Upload settings</span>
+                    <span id="upload-summary"></span>
+                  </button>
                 </section>
               </div>
             </div>

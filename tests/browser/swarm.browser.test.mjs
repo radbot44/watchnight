@@ -88,10 +88,10 @@ test(
     await host.page.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
     const roomUrl = host.page.url();
 
-    // 2. Guest opens invite link -> name shuffle, Help share ON by default, 1-click Join & watch
+    // 2. Guest opens invite link -> name shuffle, Help share off by default, 1-click Join & watch
     await guest.page.goto(roomUrl, { waitUntil: 'networkidle' });
     await guest.page.waitForSelector('#invite-join-panel:not([hidden])');
-    assert.equal(await guest.page.isChecked('#invite-contribute-toggle'), true);
+    assert.equal(await guest.page.isChecked('#invite-contribute-toggle'), false);
     const initialName = await guest.page.inputValue('#invite-guest-name');
     await guest.page.click('#invite-name-shuffle');
     assert.notEqual(await guest.page.inputValue('#invite-guest-name'), initialName);
@@ -146,7 +146,7 @@ test(
     const privStatus = await guest.page.evaluate(() => {
       const rows = [...document.querySelectorAll('.queue-entry')];
       const p = rows.find(r => r.textContent.includes('Private Cut'));
-      return p?.querySelector('.wn-queue-file-status')?.textContent || '';
+      return p?.querySelector('.wn-inline-action')?.textContent || '';
     });
     assert.equal(privStatus, 'Choose copy', 'Unconsented queued file must never be shared');
 
@@ -267,7 +267,7 @@ test(
     assert.equal(rDiag.swarm.activeFile.corruptPiecesRejected, 0);
 
     // Disable contribution mid-session on Alice -> immediately reports contributing=false and stops uploading!
-    await contribA.page.click('#room-menu-btn');
+    await contribA.page.click('#upload-settings');
     await contribA.page.waitForSelector('#wn-menu:not([hidden])');
     const contribSwitch = contribA.page.locator('#wn-menu .wn-menu-switch:has-text("Help share") input');
     assert.equal(await contribSwitch.isChecked(), true);
@@ -318,6 +318,7 @@ test(
       await g.page.goto(roomUrl, { waitUntil: 'networkidle' });
       await g.page.waitForSelector('#invite-join-panel:not([hidden])');
       await g.page.fill('#invite-guest-name', name);
+      await g.page.check('#invite-contribute-toggle');
     }
     await Promise.all([alice.page.click('#invite-join-primary'), bob.page.click('#invite-join-primary')]);
     await Promise.all([
@@ -355,7 +356,7 @@ test(
     // Origin departs completely!
     await host.ctx.close();
     for (const g of [alice, bob]) {
-      await g.page.click('#room-menu-btn');
+      await g.page.click('#upload-settings');
       await g.page.waitForSelector('#wn-menu:not([hidden])');
       await g.page.selectOption('#wn-menu .wn-menu-select', '0');
       await g.page.keyboard.press('Escape');
@@ -403,7 +404,7 @@ test(
     }
     await host2.ctx.close();
     await solo.page.waitForFunction(
-      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Waiting for missing pieces'),
+      () => (document.querySelector('.wn-now-transfer .wn-transfer-status')?.textContent || '').includes('Waiting for pieces'),
       null,
       { timeout: 15_000 },
     );
@@ -478,7 +479,7 @@ test(
 
     // Switch guest to their own local copy -> plays locally without becoming a swarm source!
     await guest.page.setInputFiles('#local-file-input', fixtures.small);
-    await guest.page.waitForFunction(() => (document.querySelector('.wn-transfer-source')?.textContent || '').includes('Local copy'));
+    await guest.page.waitForFunction(() => (document.querySelector('.wn-transfer-status')?.textContent || '').includes('Local copy'));
 
     assertCleanCollector(collector);
     failed = false;
