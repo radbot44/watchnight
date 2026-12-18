@@ -91,6 +91,8 @@ npm test
 WATCHNIGHT_TEST_VIDEO=/path/to/sample.mp4 npm run test:browser
 ```
 
+Set `WATCHNIGHT_CHROMIUM_CHANNEL=chrome` to run the Chromium cases in installed Google Chrome. The suite also runs Firefox. Both browsers check file room creation and the audio settings during playback.
+
 `npm test` stages and verifies `dist/public` and runs fast local Worker, Durable Object, room-scoped swarm authorization, retry-guard, and STUN/relay rejection tests without needing a Plex account, media files, or Cloudflare credentials.
 
 `npm run test:browser` runs the permanent Playwright integration suite in `tests/browser/swarm.browser.test.mjs` against an isolated local Worker (`DIRECT_STUN_URLS` empty by default, plus a local RFC 5389 loopback UDP STUN fixture in `tests/helpers/local-stun.mjs`). It verifies guest workflows, upload consent, multi-peer swarm savings, origin departure survival, per-file disconnect/cache clear, retry exhaustion, Chromium ↔ Firefox interoperability, zero media traffic through the Worker, and zero external requests. Failure screenshots and diagnostics are captured under `tests/browser/.failures/`.

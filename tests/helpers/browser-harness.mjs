@@ -209,7 +209,13 @@ export async function addFileInDialog(page, filePath, title, { share = true } = 
     }
   }
   await page.locator('#file-submit').click();
-  await page.locator('#file-dialog').waitFor({ state: 'hidden', timeout: 25_000 });
+  await page.waitForFunction(
+    () => !document.querySelector('#file-dialog').open || !document.querySelector('#file-error').hidden,
+    null,
+    { timeout: 25_000 },
+  );
+  const error = page.locator('#file-error');
+  if (await error.isVisible()) assert.fail('File dialog: ' + await error.innerText());
 }
 
 export async function waitTime(page, targetSec, timeout = 20_000) {

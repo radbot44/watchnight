@@ -31,6 +31,7 @@ before(async () => {
   server = await startIsolatedWorker({ stunUrls: '' });
   chrom = await pw.chromium.launch({
     headless: true,
+    channel: process.env.WATCHNIGHT_CHROMIUM_CHANNEL || undefined,
     args: ['--autoplay-policy=no-user-gesture-required'],
   });
   ff = await pw.firefox.launch({
@@ -54,6 +55,36 @@ async function openContext(browser, { viewport = { width: 1280, height: 800 }, u
   }
   const page = await ctx.newPage();
   return { ctx, page };
+}
+
+for (const engine of ['Chromium', 'Firefox']) {
+  test(engine + ' creates a file room and opens audio settings during playback', {
+    skip: SKIP_REASON, timeout: 60_000,
+  }, async t => {
+    const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff);
+    t.after(() => ctx.close());
+    const collector = createCollector();
+    instrumentPage(page, engine, collector);
+
+    await page.goto(server.origin);
+    await page.click('#file-start');
+    await page.fill('#guest-name', 'Taylor');
+    await addFileInDialog(page, fixtures.small, 'Settings check');
+    await page.waitForURL(/\/r\/[a-z0-9]+$/);
+    await page.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
+    await page.click('#player-play');
+    await waitTime(page, 0.5);
+    await page.click('#tracks-open');
+    const audio = page.locator('#settings-audio-track');
+    await audio.waitFor({ state: 'visible' });
+    assert.ok((await audio.locator('.settings-value').innerText()).trim());
+    assert.equal(await audio.getAttribute('data-pending'), null);
+    if (await audio.isEnabled()) {
+      await audio.click();
+      await page.locator('#player-settings-choices [aria-checked="true"]').waitFor({ state: 'visible' });
+    }
+    assertCleanCollector(collector);
+  });
 }
 
 test(

@@ -313,6 +313,8 @@ function buildPlayerUIState() {
 
 const playerUI = uburoomPlayerUI.mount({
   getState: buildPlayerUIState,
+  // WatchNight reopens Plex HLS instead of keeping an outgoing audio track alive.
+  getAudioChange: () => null,
   execute: (actionOrCmd, args) => {
     const action = typeof actionOrCmd === 'object' ? actionOrCmd?.action : actionOrCmd;
     const cmdArgs = typeof actionOrCmd === 'object' ? actionOrCmd?.args : args;
