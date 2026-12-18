@@ -14,6 +14,12 @@ Use **Add file** in Queue to line up more titles while watching, or after a titl
 
 File playback uses the pinned uburoom queue, history, and Auto-play controls. WatchNight shares the title and runtime for each entry and associates local copies and caches with its room-scoped ID. Plex titles still require individual Plex access.
 
+## Changing playback during a watch
+
+When you change Plex quality or a transcoded audio track, your current stream continues while the new one loads and catches up to the room. If the switch fails, you can retry the same option. Your friend keeps their own playback settings. Preparing a change can briefly require two streams from your Plex server.
+
+When you seek together, the room waits for both players to be ready and allows time for the start command to reach everyone. If someone is still loading after 10 seconds, follow the prompt in the player.
+
 ## Private room-scoped file sharing
 
 - **Single-step consent:** Enabling **Share with room** when creating a room or adding a file authorizes room members to download and share verified pieces of that file with each other. Choosing **Join & watch** on an invite opts you into receiving shared files; the **Help share with this room** switch (off by default, remembers your choice on this device) lets you choose whether to contribute upload bandwidth while watching. Existing viewers are never opted in silently, receive-only viewers never upload, and unconsented or independently opened local files are never shared.
@@ -92,6 +98,8 @@ WATCHNIGHT_TEST_VIDEO=/path/to/sample.mp4 npm run test:browser
 ```
 
 Set `WATCHNIGHT_CHROMIUM_CHANNEL=chrome` to run the Chromium cases in installed Google Chrome. The suite also runs Firefox. Both browsers check file room creation and the audio settings during playback.
+
+The two-viewer Plex tests use FFmpeg on `PATH` with libx264 and AAC to generate a short movie and HLS streams in a temporary directory. They intercept discovery and media requests locally and need no Plex account or private media. They check continued playback during quality and audio changes, retry after a refused stream and alignment when returning to Original. If FFmpeg is missing, only the Plex cases skip. To run these cases alone, run `npm run stage` followed by `node --test --test-name-pattern=" Plex " tests/browser/swarm.browser.test.mjs`.
 
 `npm test` stages and verifies `dist/public` and runs fast local Worker, Durable Object, room-scoped swarm authorization, retry-guard, and STUN/relay rejection tests without needing a Plex account, media files, or Cloudflare credentials.
 

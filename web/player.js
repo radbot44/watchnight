@@ -103,28 +103,71 @@ function normalizeTracks(list, kind) {
   }));
 }
 
-export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTracks, onError, onReady, onEnded }) {
+// Run the replacement silently until it can take over at the room's current
+// position. The active player still handles every room event during preparation.
+function alignReplacement(stream, surface, promote, fail) {
+  const player = stream.ubu || stream.video;
+  let starting = false;
+  let firstTime;
+  function check() {
+    if (player.readyState < 2 || player.seeking || surface.seeking()) return;
+    if (surface.width() && !player.videoWidth) return;
+    const paused = surface.paused();
+    const target = stream.target();
+    if (!Number.isFinite(target)) return;
+    const delta = player.currentTime - target;
+    if (paused && !player.paused) {
+      player.pause();
+      firstTime = undefined;
+    }
+    if (Math.abs(delta) > (paused ? 0.04 : 0.2)) {
+      player.currentTime = target + (paused ? 0 : 0.08);
+      firstTime = undefined;
+      return;
+    }
+    if (player.readyState < 3) return;
+    if (!paused) {
+      if (player.paused) {
+        if (!starting) {
+          starting = true;
+          firstTime = player.currentTime;
+          player.play().catch(error => {
+            if (error.name !== 'AbortError' || !surface.paused()) fail();
+          }).finally(() => { starting = false; });
+        }
+        return;
+      }
+      // A decoded seek preview isn't evidence of a running decoder.
+      firstTime ??= player.currentTime;
+      if (player.currentTime - firstTime < 0.08) return;
+      const rate = delta > 0.035 ? 0.8 : delta < -0.035 ? 1.2 : 1;
+      if (player.playbackRate !== rate) {
+        player.playbackRate = rate;
+        return;
+      }
+      if (rate !== 1) return;
+    }
+    player.playbackRate = 1;
+    promote();
+  }
+  stream.timer = setInterval(check, 25);
+}
+
+export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTracks, onError, onReady, onEnded, onSwitch }) {
   const surface = createMediaSurface({ video, stage });
-  let hls = null;
-  let current = null;
+  let active = null;
+  let pending = null;
   let localFile = null;
-  let quality = 'direct';
-  let audioId = null;
-  let subtitleId = null;
   let subtitleMode = 'auto';
-  let mode = 'idle';
   let volume = 1;
   let muted = false;
-  let loadGen = 0;
-  let preparingHls;
-  let readyGen = -1;
+  let generation = 0;
   let embeddedCueKey = '';
-  let lastMeta = null;
   let sharedAudioCtx = null;
-  let activeHls = null;
   let gpuWarmed = false;
   const mutatedPartSubs = new Set();
   const lastPartStreams = new Map();
+  let partUpdates = Promise.resolve();
 
   function getAudioContext() {
     if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
@@ -135,25 +178,25 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   }
 
   function toUbuSubId(id) {
+    const current = active?.resolved;
     if (!id || localFile || !current?.subtitleTracks?.length) return id || null;
     const t = current.subtitleTracks.find(x => x.id === String(id));
     return t && Number.isInteger(t.streamIndex) ? `local-s-${t.streamIndex}` : id;
   }
 
-  function fireReady(gen) {
-    if (gen !== loadGen || readyGen === gen) return;
-    readyGen = gen;
+  function ready(stream) {
+    if (stream !== active || stream.ready) return;
+    stream.ready = true;
     onReady?.();
   }
 
-  function stopPlexTranscode() {
-    if (!activeHls) return;
-    const { uri, token, session } = activeHls;
-    activeHls = null;
+  function stopPlexTranscode(stream) {
+    if (!stream?.transcode) return;
+    const { uri, token, session } = stream.transcode;
+    stream.transcode = null;
     const url = `${uri}/video/:/transcode/universal/stop?session=${encodeURIComponent(session)}&X-Plex-Token=${encodeURIComponent(token)}`;
     fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', keepalive: true }).catch(() => {});
   }
-  globalThis.window?.addEventListener?.('pagehide', stopPlexTranscode);
 
   function clearEmbeddedSubtitles() {
     if (!embeddedCueKey) return;
@@ -161,31 +204,100 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     getCaptions?.()?.setLocalSubtitle?.(null);
   }
 
-  function stop() {
-    loadGen++;
-    preparingHls?.abort();
-    current = null;
-    lastMeta = null;
-    stopPlexTranscode();
-    clearEmbeddedSubtitles();
-    if (hls) { try { hls.destroy(); } catch {} hls = null; }
-    surface.detachUbuPlayer();
-    video.pause();
-    video.removeAttribute('src');
-    video.load();
-    mode = 'idle';
+  function clearPreparation(stream) {
+    clearInterval(stream.timer);
+    clearTimeout(stream.deadline);
   }
 
-  function buildUbuOptions(gen, opts, resolved) {
+  function dispose(stream) {
+    if (!stream) return;
+    clearPreparation(stream);
+    stream.controller.abort();
+    stopPlexTranscode(stream);
+    stream.hls?.destroy();
+    if (stream.video) {
+      stream.video.pause();
+      stream.video.removeAttribute('src');
+      stream.video.load();
+    }
+    stream.ubu?.destroy();
+  }
+
+  function cancelSwitch() {
+    const previous = pending;
+    pending = null;
+    dispose(previous);
+    if (previous?.restorePart) void selectPartStreams(previous.restorePart);
+  }
+
+  globalThis.window?.addEventListener?.('pagehide', () => {
+    cancelSwitch();
+    stopPlexTranscode(active);
+  });
+
+  function stop() {
+    cancelSwitch();
+    const previous = active;
+    active = null;
+    clearEmbeddedSubtitles();
+    surface.detachUbuPlayer();
+    dispose(previous);
+  }
+
+  function fail(stream, message, error) {
+    if (pending === stream) {
+      cancelSwitch();
+      onSwitch?.('Could not switch. Kept the previous stream.');
+    } else if (active === stream) {
+      if (stream.mode === 'ubuplayer' && !localFile && stream.resolved) {
+        void open(stream.resolved, { quality: '720p4', audioId: stream.audioId, subtitleId: stream.subtitleId,
+          getTarget: stream.target, startAt: stream.target() });
+      } else {
+        stream.failed = true;
+        onError?.(message || 'Playback failed.', error);
+      }
+    }
+  }
+
+  function publishTracks(stream) {
+    if (stream !== active) return;
+    const { quality, mode, audioId, subtitleId, resolved, meta } = stream;
+    const audio = meta?.audioTracks?.length ? meta.audioTracks : resolved?.audioTracks;
+    const subtitles = !localFile && resolved?.subtitleTracks?.length ? resolved.subtitleTracks : meta?.subtitleTracks;
+    onTracks?.({
+      quality,
+      format: mode,
+      audioTracks: normalizeTracks(audio, 'audio'),
+      subtitleTracks: normalizeTracks(subtitles, 'subtitle'),
+      selectedAudioId: stream.ubu?.selectedAudioId || audioId || audio?.find(t => t.selected)?.id || audio?.[0]?.id || null,
+      selectedSubtitleId: subtitleId,
+      subtitleDelivery: mode === 'hls' && subtitleId ? 'burn' : 'none',
+      meta,
+    });
+  }
+
+  function startOriginal(stream) {
+    const { resolved, audioId, subtitleId, generation: gen, file } = stream;
+    const preparing = stream === pending;
     const prefs = getPrefs?.() || {};
     const captions = getCaptions?.();
     const audioContext = getAudioContext();
-    return {
-      duration: localFile ? undefined : (Number(resolved?.meta?.duration) || 0) / 1000,
+    if (!gpuWarmed) { gpuWarmed = true; warmUbuPlayerGpu(); }
+    const source = file
+      ? (file.reader ? { reader: file.reader } : { file })
+      : {
+          readerFactory: signal => new DirectPlexRangeReader(resolved.directUrl, {
+            direct: true,
+            fileSize: Number(resolved.part.size) || 0,
+            signal,
+          }),
+        };
+    const options = {
+      duration: file ? undefined : (Number(resolved?.meta?.duration) || 0) / 1000,
       volume,
-      muted,
+      muted: preparing || muted,
       audioId,
-      subtitleId: toUbuSubId(subtitleId),
+      subtitleId: preparing ? null : toUbuSubId(subtitleId),
       ...(audioContext ? { audioContext } : {}),
       serverAudioIds: resolved?.audioTracks?.map(t => t.id) || [],
       targetHdr: wantHdrTarget(prefs.hdrMode),
@@ -197,23 +309,13 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       audioOutput: prefs.audioOutput || 'auto',
       ...(IS_MOBILE ? { deviceMemory: 4 } : {}),
       onMetadata: meta => {
-        if (gen !== loadGen) return;
-        lastMeta = meta;
-        const subList = !localFile && resolved?.subtitleTracks?.length ? resolved.subtitleTracks : meta.subtitleTracks;
-        onTracks?.({
-          quality,
-          format: localFile ? 'local' : 'ubuplayer',
-          audioTracks: normalizeTracks(meta.audioTracks?.length ? meta.audioTracks : resolved?.audioTracks, 'audio'),
-          subtitleTracks: normalizeTracks(subList, 'subtitle'),
-          selectedAudioId: ubuSelectedAudio(meta),
-          selectedSubtitleId: subtitleId,
-          meta,
-        });
+        stream.meta = meta;
+        publishTracks(stream);
       },
       onSubtitleInit: msg => {
-        if (gen !== loadGen || !msg?.format) return;
+        if (stream !== active || !msg?.format) return;
         if (!['ass', 'pgs', 'vobsub'].includes(msg.format)) return;
-        embeddedCueKey = `emb:${gen}:${subtitleId}:${msg.format}`;
+        embeddedCueKey = `emb:${gen}:${stream.subtitleId}:${msg.format}`;
         void captions?.setLocalSubtitle?.({
           key: embeddedCueKey,
           format: msg.format,
@@ -223,7 +325,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         });
       },
       onSubtitleReset: () => {
-        if (gen !== loadGen) return;
+        if (stream !== active) return;
         if (embeddedCueKey.startsWith('cues:')) {
           captions?.clearCues?.();
         } else {
@@ -231,8 +333,8 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         }
       },
       onSubtitleCues: cues => {
-        if (gen !== loadGen) return;
-        const key = `cues:${gen}:${subtitleId}`;
+        if (stream !== active) return;
+        const key = `cues:${gen}:${stream.subtitleId}`;
         if (embeddedCueKey !== key) {
           embeddedCueKey = key;
           void captions?.setLocalSubtitle?.({ key, format: 'cues', cues: cues || [] });
@@ -241,65 +343,74 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         }
       },
       onSubtitleData: (_fmt, bytes) => {
-        if (gen === loadGen) void captions?.appendLocalData?.(bytes);
+        if (stream === active) void captions?.appendLocalData?.(bytes);
       },
     };
-  }
-
-  function ubuSelectedAudio(meta) {
-    const ubu = surface.ubuplayer();
-    return ubu?.selectedAudioId || audioId || meta?.audioTracks?.[0]?.id || null;
-  }
-
-  async function open(resolved, opts = {}) {
-    stop();
-    const gen = loadGen;
-    current = resolved;
-    const prefs = getPrefs?.() || {};
-    const useUbu = prefs.useUbuPlayer !== false && SUPPORTS_WEBCODECS;
-    if (opts.localFile !== undefined) localFile = opts.localFile;
-    quality = opts.quality || defaultQualityFor(resolved?.server?.conn, useUbu);
-    audioId = opts.audioId ?? null;
-    subtitleId = opts.subtitleId ?? null;
-    subtitleMode = opts.subtitleMode || subtitleMode || 'auto';
-    const startPos = Math.max(0, Number(opts.startAt) || 0);
-    const useBurn = subtitleMode === 'burn' && Boolean(subtitleId);
-
-    if ((localFile || (quality === 'direct' && useUbu && !useBurn)) && SUPPORTS_WEBCODECS) {
-      if (!gpuWarmed) { gpuWarmed = true; warmUbuPlayerGpu(); }
-      mode = localFile ? 'local' : 'ubuplayer';
-      const source = localFile
-        ? (localFile.reader ? { reader: localFile.reader } : { file: localFile })
-        : {
-            readerFactory: signal => new DirectPlexRangeReader(resolved.directUrl, {
-              direct: true,
-              fileSize: Number(resolved.part.size) || 0,
-              signal,
-            }),
-          };
-      const ubu = surface.attachUbuPlayer(canvas => new UbuPlayer(
-        canvas,
-        source,
-        () => opts.getTarget?.() ?? startPos,
-        (message, error) => {
-          if (gen !== loadGen) return;
-          if (!localFile && quality === 'direct' && resolved) {
-            void open(resolved, { ...opts, quality: '720p4', audioId, subtitleId, subtitleMode, startAt: opts.getTarget?.() ?? startPos });
-          } else {
-            onError?.(message || 'Playback failed.', error);
-          }
-        },
-        buildUbuOptions(gen, opts, resolved),
-      ));
-      ubu.addEventListener('canplay', () => fireReady(gen));
-      ubu.addEventListener('ended', () => { if (gen === loadGen) onEnded?.(); });
-      return { mode, quality };
+    const create = canvas => new UbuPlayer(canvas, source, stream.target,
+      (message, error) => fail(stream, message, error), options);
+    if (preparing) {
+      stream.canvas = document.createElement('canvas');
+      stream.ubu = create(stream.canvas);
+    } else {
+      stream.ubu = surface.attachUbuPlayer(create);
     }
+    stream.ubu.addEventListener('canplay', () => ready(stream));
+    stream.ubu.addEventListener('ended', () => { if (stream === active) onEnded?.(); });
+  }
 
-    if (!resolved) return { mode: 'idle', quality };
-    if (!useBurn && quality === 'direct') quality = '720p4';
+  // Plex stores stream preferences on the part, outside a transcode session.
+  // Order changes and compensating writes so a cancelled request cannot undo
+  // a newer selection. The decision for a new stream waits for its own write.
+  function selectPartStreams(stream) {
+    const { resolved, audioId, subtitleId } = stream;
+    const part = resolved.part?.id;
+    if (!part) return;
+    const key = `${resolved.server.machineId || ''}:${part}`;
+    const signature = `${audioId || ''}:${subtitleId || ''}`;
+    partUpdates = partUpdates.then(async () => {
+      if (stream.controller?.signal.aborted || lastPartStreams.get(key) === signature) return;
+      if (!audioId && !subtitleId && !mutatedPartSubs.has(key)) return;
+      if (pending === stream) {
+        stream.restorePart = {
+          resolved,
+          audioId: (!localFile && active.audioId) || resolved.audioTracks?.find(t => t.selected)?.id || resolved.audioTracks?.[0]?.id,
+          subtitleId: localFile ? null : active.subtitleId,
+        };
+      }
+      const params = new URLSearchParams({
+        subtitleStreamID: subtitleId ? String(subtitleId) : '0',
+        'X-Plex-Token': resolved.server.accessToken,
+      });
+      if (audioId) params.set('audioStreamID', String(audioId));
+      const ok = await fetch(`${resolved.server.conn.uri}/library/parts/${encodeURIComponent(part)}?${params}`, {
+        method: 'PUT',
+        mode: 'cors',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: AbortSignal.timeout(5_000),
+      }).then(r => r.ok, () => false);
+      if (!ok) {
+        lastPartStreams.delete(key);
+        return;
+      }
+      lastPartStreams.set(key, signature);
+      if (subtitleId) mutatedPartSubs.add(key);
+      else mutatedPartSubs.delete(key);
+    });
+    return partUpdates;
+  }
+
+  async function startHls(stream) {
+    const { resolved, quality, audioId, subtitleId, controller } = stream;
+    const { signal } = controller;
+    const element = stream.video = stream === pending ? document.createElement('video') : video;
+    element.playsInline = true;
+    element.preload = 'auto';
+    element.volume = volume;
+    element.muted = stream === pending || muted;
+    element.addEventListener('canplay', () => ready(stream), { signal });
+    element.addEventListener('ended', () => { if (stream === active) onEnded?.(); }, { signal });
     const hlsQuality = quality === 'direct' ? '1080p20' : quality;
-    mode = 'hls';
     const session = crypto.randomUUID();
     const hlsParams = buildPlexHlsParams({
       server: resolved.server,
@@ -312,55 +423,23 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     });
     const hlsUrl = `${resolved.server.conn.uri}/video/:/transcode/universal/start.m3u8?${hlsParams}`;
     const hlsPromise = loadHls();
-    preparingHls = new AbortController();
-    const partKey = resolved.part?.id ? `${resolved.server.machineId || ''}:${resolved.part.id}` : '';
-    const needClearSub = Boolean(partKey && !subtitleId && mutatedPartSubs.has(partKey));
-    const desiredSig = `${audioId || ''}:${subtitleId || ''}`;
-    if (partKey && (audioId || subtitleId || needClearSub) && lastPartStreams.get(partKey) !== desiredSig) {
-      const partParams = new URLSearchParams({
-        subtitleStreamID: subtitleId ? String(subtitleId) : '0',
-        'X-Plex-Token': resolved.server.accessToken,
-      });
-      if (audioId) partParams.set('audioStreamID', String(audioId));
-      const putOk = await fetch(`${resolved.server.conn.uri}/library/parts/${encodeURIComponent(resolved.part.id)}?${partParams}`, {
-        method: 'PUT',
-        mode: 'cors',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        signal: AbortSignal.any([preparingHls.signal, AbortSignal.timeout(5_000)]),
-      }).then(r => r.ok, () => false);
-      if (putOk) {
-        lastPartStreams.set(partKey, desiredSig);
-        if (subtitleId) mutatedPartSubs.add(partKey);
-        else mutatedPartSubs.delete(partKey);
-      }
-      if (gen !== loadGen) return { mode: 'hls', quality };
-    }
+    await selectPartStreams(stream);
+    if (signal.aborted) return;
+    stream.transcode = { uri: resolved.server.conn.uri, token: resolved.server.accessToken, session };
     await fetch(`${resolved.server.conn.uri}/video/:/transcode/universal/decision?${hlsParams}`, {
       headers: { Accept: 'application/json' },
       mode: 'cors',
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
-      signal: AbortSignal.any([preparingHls.signal, AbortSignal.timeout(10_000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     }).catch(() => {});
-    if (gen !== loadGen) return { mode: 'hls', quality };
-    activeHls = { uri: resolved.server.conn.uri, token: resolved.server.accessToken, session };
-    video.volume = volume;
-    video.muted = muted;
-    onTracks?.({
-      quality,
-      format: 'hls',
-      audioTracks: normalizeTracks(resolved.audioTracks, 'audio'),
-      subtitleTracks: normalizeTracks(resolved.subtitleTracks, 'subtitle'),
-      selectedAudioId: audioId || resolved.audioTracks.find(t => t.selected)?.id || resolved.audioTracks[0]?.id || null,
-      selectedSubtitleId: subtitleId,
-      subtitleDelivery: subtitleId ? 'burn' : 'none',
-    });
+    if (signal.aborted) return;
     const Hls = await hlsPromise;
-    if (gen !== loadGen) return { mode: 'hls', quality };
+    if (signal.aborted) return;
+    const startPos = stream.target();
     if (Hls?.isSupported?.()) {
       let retries = 0;
-      hls = new Hls({
+      const hls = stream.hls = new Hls({
         enableWorker: true,
         startPosition: startPos,
         manifestLoadTimeOut: 20_000,
@@ -371,42 +450,135 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         xhrSetup: xhr => { xhr.withCredentials = false; },
       });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
-        if (gen !== loadGen || !data?.fatal) return;
-        if (retries < 3 && data.type === Hls.ErrorTypes.NETWORK_ERROR) { retries++; hls.startLoad(); return; }
-        if (retries < 3 && data.type === Hls.ErrorTypes.MEDIA_ERROR) { retries++; hls.recoverMediaError(); return; }
-        onError?.('HLS stream failed to load.');
+        if (signal.aborted || !data?.fatal) return;
+        // startLoad cannot retry a refused master playlist. A failed candidate
+        // must never tear down or mark the playing stream unavailable.
+        if (stream === active && retries < 3) {
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && hls.levels?.length) { retries++; hls.startLoad(); return; }
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) { retries++; hls.recoverMediaError(); return; }
+        }
+        fail(stream, 'HLS stream failed to load.');
       });
       hls.loadSource(hlsUrl);
-      hls.attachMedia(video);
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = hlsUrl;
-      video.addEventListener('loadedmetadata', () => {
-        if (gen !== loadGen) return;
-        if (startPos > 0) video.currentTime = startPos;
-      }, { once: true, signal: preparingHls.signal });
-      video.addEventListener('error', () => {
-        if (gen === loadGen && !surface.isUbuPlayer()) onError?.('HLS stream failed to load.');
-      }, { once: true, signal: preparingHls.signal });
+      hls.attachMedia(element);
+    } else if (element.canPlayType('application/vnd.apple.mpegurl')) {
+      element.addEventListener('loadedmetadata', () => {
+        if (startPos > 0) element.currentTime = startPos;
+      }, { once: true, signal });
+      element.addEventListener('error', () => fail(stream, 'HLS stream failed to load.'), { once: true, signal });
+      element.src = hlsUrl;
     } else {
-      onError?.('HLS playback is not supported in this browser.');
+      fail(stream, 'HLS playback is not supported in this browser.');
     }
-    return { mode: 'hls', quality };
   }
 
-  video.addEventListener('canplay', () => { if (mode === 'hls') fireReady(loadGen); });
-  video.addEventListener('ended', () => { if (mode === 'hls') onEnded?.(); });
+  function promote(stream) {
+    if (stream !== pending) return;
+    clearPreparation(stream);
+    const previous = active;
+    pending = null;
+    active = stream;
+    localFile = null;
+    stream.restorePart = null;
+    clearEmbeddedSubtitles();
+    if (stream.ubu) {
+      surface.attachUbuPlayer(() => stream.ubu, stream.canvas);
+      if (stream.subtitleId) stream.ubu.selectSubtitle(toUbuSubId(stream.subtitleId));
+      stream.ubu.setAudio(volume, muted);
+    } else {
+      if (previous.ubu) surface.detachUbuPlayer();
+      else previous.video.muted = true;
+      const previousVideo = video;
+      video = stream.video;
+      surface.replaceVideo(video);
+      previousVideo.remove();
+      video.volume = volume;
+      video.muted = muted;
+    }
+    dispose(previous);
+    publishTracks(stream);
+    onSwitch?.('');
+    ready(stream);
+  }
+
+  function makeStream(resolved, opts) {
+    const useUbu = getPrefs?.()?.useUbuPlayer !== false && SUPPORTS_WEBCODECS;
+    let quality = opts.quality || defaultQualityFor(resolved?.server?.conn, useUbu);
+    const burn = subtitleMode === 'burn' && Boolean(opts.subtitleId);
+    const original = quality === 'direct' && useUbu && !burn;
+    if (!opts.localFile && !original && !burn && quality === 'direct') quality = '720p4';
+    return {
+      resolved, quality,
+      file: opts.localFile,
+      mode: opts.localFile ? 'local' : original ? 'ubuplayer' : 'hls',
+      generation: ++generation,
+      controller: new AbortController(),
+      audioId: opts.audioId || null,
+      subtitleId: opts.subtitleId || null,
+      target: () => opts.getTarget?.() ?? Math.max(0, Number(opts.startAt) || 0),
+    };
+  }
+
+  async function open(resolved, opts = {}) {
+    stop();
+    if (opts.localFile !== undefined) localFile = opts.localFile;
+    if (!resolved && !localFile) return { mode: 'idle', quality: 'direct' };
+    const stream = active = makeStream(resolved, opts);
+    if (stream.mode === 'hls') {
+      publishTracks(stream);
+      await startHls(stream);
+    } else {
+      startOriginal(stream);
+    }
+    return { mode: stream.mode, quality: stream.quality };
+  }
+
+  async function switchPlex(change, getTarget) {
+    if (!active?.resolved) return;
+    const { quality, audioId, subtitleId } = pending || active;
+    const opts = { quality, audioId, subtitleId, ...change, getTarget, startAt: surface.currentTime() };
+    cancelSwitch();
+    if (localFile) {
+      opts.audioId = null;
+      opts.subtitleId = null;
+    }
+    if (!active.ready || active.failed) {
+      localFile = null;
+      return open(active.resolved, opts);
+    }
+    const stream = makeStream(active.resolved, opts);
+    if (stream.quality === active.quality && stream.mode === active.mode &&
+        stream.audioId === active.audioId && stream.subtitleId === active.subtitleId) {
+      onSwitch?.('');
+      return;
+    }
+    pending = stream;
+    const reject = () => {
+      if (stream === pending) fail(stream, 'Could not switch.');
+    };
+    stream.deadline = setTimeout(reject, 30_000);
+    onSwitch?.(change.audioId ? 'Switching audio…' : 'Switching stream…');
+    try {
+      if (stream.mode === 'hls') await startHls(stream);
+      else startOriginal(stream);
+      if (pending === stream) alignReplacement(stream, surface, () => promote(stream), reject);
+    } catch {
+      reject();
+    }
+  }
 
   return {
     surface,
     open,
     stop,
-    getMode: () => mode,
+    getMode: () => active?.mode || 'idle',
     getLocalFile: () => localFile,
-    getQuality: () => quality,
-    getAudioId: () => audioId,
-    getSubtitleId: () => subtitleId,
+    getQuality: () => active?.quality || 'direct',
+    getAudioId: () => active?.audioId,
+    pendingAudioId: () => pending?.audioId,
+    getSubtitleId: () => active?.subtitleId,
     getSubtitleMode: () => subtitleMode,
-    getSourceFormat: () => localFile ? lastMeta : current?.meta?.Media?.[current.mediaIndex],
+    getSourceFormat: () => localFile ? active?.meta : active?.resolved?.meta?.Media?.[active.resolved.mediaIndex],
     unlockAudio() {
       const ctx = getAudioContext();
       if (ctx?.state === 'suspended') void ctx.resume().catch(() => {});
@@ -429,51 +601,44 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       });
       ubu.setBufferPreset?.(prefs.bufferPreset || 'auto');
       ubu.setAudioMode?.(prefs.audioMode || 'normal');
-      if (prefs.audioOutput && ubu.audioOutput !== prefs.audioOutput && (current || localFile)) {
-        void open(current, { quality, audioId, subtitleId, localFile, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+      if (prefs.audioOutput && ubu.audioOutput !== prefs.audioOutput && active) {
+        const { resolved, quality, audioId, subtitleId } = active;
+        void open(resolved, { quality, audioId, subtitleId, localFile, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
       }
     },
-    setQuality(nextQuality, getTarget) {
-      if (!current) return;
-      if (nextQuality === quality && !localFile) return;
-      localFile = null;
-      void open(current, { quality: nextQuality, audioId, subtitleId, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+    setQuality(quality, getTarget) {
+      void switchPlex({ quality }, getTarget);
     },
-    setAudioTrack(id, getTarget) {
-      audioId = id || null;
-      if (!current && !localFile) return;
-      if (surface.isUbuPlayer()) surface.ubuplayer().selectAudio(audioId);
-      else void open(current, { quality, audioId, subtitleId, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+    setAudioTrack(audioId, getTarget) {
+      if (!active) return;
+      if (surface.isUbuPlayer() && !pending) {
+        active.audioId = audioId || null;
+        surface.ubuplayer().selectAudio(active.audioId);
+      } else void switchPlex({ audioId }, getTarget);
     },
-    setSubtitleTrack(id, getTarget) {
-      subtitleId = id || null;
-      clearEmbeddedSubtitles();
-      if (!current && !localFile) return;
-      if (!localFile && subtitleMode === 'burn') {
-        void open(current, { quality, audioId, subtitleId, subtitleMode, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
-        return;
-      }
-      if (surface.isUbuPlayer()) surface.ubuplayer().selectSubtitle(toUbuSubId(subtitleId));
-      else void open(current, { quality, audioId, subtitleId, subtitleMode, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+    setSubtitleTrack(subtitleId, getTarget) {
+      if (!active) return;
+      if (surface.isUbuPlayer() && !pending && (localFile || subtitleMode !== 'burn')) {
+        active.subtitleId = subtitleId || null;
+        clearEmbeddedSubtitles();
+        surface.ubuplayer().selectSubtitle(toUbuSubId(active.subtitleId));
+      } else void switchPlex({ subtitleId }, getTarget);
     },
     setSubtitleMode(nextMode, getTarget) {
       subtitleMode = nextMode === 'burn' ? 'burn' : 'auto';
-      if (!current || localFile || !subtitleId) return;
-      void open(current, { quality, audioId, subtitleId, subtitleMode, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+      if (!active?.resolved || localFile || !(pending || active).subtitleId) return;
+      void switchPlex({}, getTarget);
     },
     openDirect(reader, getTarget) {
-      // The room owns the connection. Reopening the decoder keeps the same reader.
       return open(null, { localFile: { reader }, quality: 'direct', startAt: getTarget(), getTarget });
     },
     openLocalFile(file, getTarget) {
-      localFile = file || null;
-      if (!localFile && !current) return;
-      void open(current, { localFile, quality: 'direct', startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+      if (!file && !active?.resolved) return;
+      void open(active?.resolved, { localFile: file, quality: 'direct', startAt: getTarget?.() ?? surface.currentTime(), getTarget });
     },
     clearLocalFile(getTarget) {
-      localFile = null;
-      if (!current) { stop(); return; }
-      void open(current, { localFile: null, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
+      if (!active?.resolved) { localFile = null; stop(); return; }
+      void switchPlex({ quality: defaultQualityFor(active.resolved.server.conn, getPrefs?.()?.useUbuPlayer !== false) }, getTarget);
     },
     resetLocalFile() {
       localFile = null;

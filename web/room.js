@@ -59,7 +59,8 @@ export function createRoomClient({
     pendingCommands.clear();
   }
 
-  const videoAdapter = createVideoElementAdapter(surface.videoElement);
+  let video = surface.videoElement;
+  let videoAdapter = createVideoElementAdapter(video);
   let cachedUbu = null;
   let cachedUbuAdapter = null;
 
@@ -69,7 +70,14 @@ export function createRoomClient({
     supportsRateSync: true,
     _active() {
       const ubu = surface.ubuplayer();
-      if (!ubu) return videoAdapter;
+      if (!ubu) {
+        cachedUbu = cachedUbuAdapter = null;
+        if (video !== surface.videoElement) {
+          video = surface.videoElement;
+          videoAdapter = createVideoElementAdapter(video);
+        }
+        return videoAdapter;
+      }
       if (ubu !== cachedUbu) {
         cachedUbu = ubu;
         cachedUbuAdapter = createUbuPlayerAdapter(ubu);
@@ -461,7 +469,15 @@ export function createRoomClient({
       return Math.min(state.media.duration || base, base + elapsed);
     },
     markMediaLoaded(version) {
-      if (!state || state.mediaVersion !== version || mediaLoadedVersion === version) return;
+      if (!state || state.mediaVersion !== version) return;
+      if (mediaLoadedVersion === version) {
+        // A prepared decoder replaced the previous one without a room reload.
+        stopFrameSampling('reset');
+        playerWaiting = false;
+        scheduleFrameSample();
+        void sync.synchronize().then(() => reportReadiness());
+        return;
+      }
       mediaLoadedVersion = version;
       playbackError = '';
       send({ type: 'stream', mediaVersion: state.mediaVersion, available: true });

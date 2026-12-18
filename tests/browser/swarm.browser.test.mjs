@@ -14,6 +14,7 @@ import {
   waitTime,
 } from '../helpers/browser-harness.mjs';
 import { startLocalStunServer } from '../helpers/local-stun.mjs';
+import { plexSkip, plexWidths, startPlexPair } from '../helpers/plex-fixture.mjs';
 
 const fixtures = resolveMediaFixtures();
 const SKIP_REASON = !fixtures.small
@@ -26,7 +27,7 @@ let ff;
 let server;
 
 before(async () => {
-  if (SKIP_REASON) return;
+  if (SKIP_REASON && plexSkip) return;
   pw = await loadPlaywright();
   server = await startIsolatedWorker({ stunUrls: '' });
   chrom = await pw.chromium.launch({
@@ -57,7 +58,126 @@ async function openContext(browser, { viewport = { width: 1280, height: 800 }, u
   return { ctx, page };
 }
 
+async function selectTrack(page, id, value) {
+  await page.locator('#stage').hover();
+  await page.click('#tracks-open');
+  await page.click('#settings-' + id);
+  await page.click(`#player-settings-choices button[data-value="${value}"]`);
+}
+
+async function advancing(page, kind = 'hls') {
+  const start = await page.evaluate(() => window.plexProbe.frame.time);
+  await page.waitForFunction(({ start, kind }) => {
+    const frame = window.plexProbe.frame;
+    return frame.kind === kind && frame.time > start + 0.5;
+  }, { start, kind }, { timeout: 5000 });
+  return page.evaluate(() => window.plexProbe.frame);
+}
+
 for (const engine of ['Chromium', 'Firefox']) {
+  async function plexPair(t, original) {
+    const page = await (engine === 'Chromium' ? chrom : ff).newPage();
+    const peer = await (engine === 'Chromium' ? ff : chrom).newPage();
+    const errors = [];
+    for (const p of [page, peer]) {
+      p.setDefaultTimeout(15000);
+      p.on('pageerror', e => errors.push(e.message));
+    }
+    t.after(async () => {
+      await Promise.all([page.close(), peer.close()]);
+      assert.deepEqual(errors, []);
+    });
+    const plan = await startPlexPair(server.origin, page, peer, original);
+    return { page, peer, plan };
+  }
+
+  test(engine + ' Plex refusal keeps playing, restores audio on the part and allows retry', {
+    skip: plexSkip, timeout: 60000,
+  }, async t => {
+    const { page, peer, plan } = await plexPair(t, false);
+    plan.refuse = '8000';
+    await selectTrack(page, 'quality', '1080p8');
+    await page.locator('#room-status').filter({ hasText: /could not switch/i }).waitFor({ timeout: 5000 });
+    assert.equal(await page.inputValue('#quality'), '720p4');
+    await Promise.all([advancing(page), advancing(peer)]);
+    assert.equal(plan.manifests.at(-1).rate, '8000');
+    const count = plan.manifests.length;
+    plan.refuse = null;
+    await selectTrack(page, 'quality', '1080p8');
+    await page.waitForFunction(width => document.querySelector('#quality').value === '1080p8' &&
+      document.querySelector('#video').videoWidth === width, plexWidths.retry);
+    await Promise.all([advancing(page), advancing(peer)]);
+    assert.ok(plan.manifests.length > count);
+    assert.equal(plan.manifests.at(-1).rate, '8000');
+
+    // Plex already accepted the language PUT when the replacement playlist fails.
+    plan.refuse = '8000';
+    await Promise.all([
+      page.waitForRequest(r => r.method() === 'PUT' && new URL(r.url()).searchParams.get('audioStreamID') === '12'),
+      selectTrack(page, 'audio-track', '13'),
+    ]);
+    await Promise.all([advancing(page), advancing(peer)]);
+    assert.equal(plan.manifests.at(-1).audio, '13');
+    assert.deepEqual(plan.partAudio.slice(-2), ['13', '12']);
+    assert.equal(await page.inputValue('#audio-track'), '12');
+    plan.refuse = null;
+    await selectTrack(page, 'audio-track', '13');
+    await page.waitForFunction(width => document.querySelector('#video').videoWidth === width, plexWidths.german);
+    assert.equal(plan.partAudio.at(-1), '13');
+    assert.equal(await page.inputValue('#audio-track'), '13');
+    await Promise.all([advancing(page), advancing(peer)]);
+  });
+
+  test(engine + ' Plex keeps the old source moving during preparation and aligns Original with the peer', {
+    skip: plexSkip, timeout: 60000,
+  }, async t => {
+    const { page, peer, plan } = await plexPair(t, true);
+    for (const [id, value, outgoing] of [
+      ['quality', '1080p8', 'original'], ['quality', '720p2', 'original'], ['audio-track', '13', 'hls'],
+    ]) {
+      const gate = Promise.withResolvers();
+      plan.hold = gate.promise;
+      try {
+        const [decision] = await Promise.all([
+          page.waitForRequest(r => new URL(r.url()).pathname.endsWith('/decision')),
+          selectTrack(page, id, value),
+        ]);
+        if (value === '1080p8') {
+          // Cancel before the decision returns. Only the discarded session should stop.
+          const session = new URL(decision.url()).searchParams.get('session');
+          assert.ok(session);
+          await Promise.all([
+            page.waitForRequest(r => {
+              const url = new URL(r.url());
+              return url.pathname.endsWith('/stop') && url.searchParams.get('session') === session;
+            }),
+            selectTrack(page, 'quality', 'direct'),
+          ]);
+        }
+        await Promise.all([advancing(page, outgoing), advancing(peer)]);
+      } finally {
+        gate.resolve();
+      }
+      if (value === '1080p8') {
+        await advancing(page, 'original');
+        assert.equal(await page.inputValue('#quality'), 'direct');
+        assert.equal(plan.manifests.length, 0);
+        continue;
+      }
+      await page.waitForFunction(([id, value]) => document.getElementById(id).value === value, [id, value]);
+      await advancing(page);
+    }
+    assert.equal(plan.manifests.at(-1).audio, '13');
+    await page.waitForFunction(width => document.querySelector('#video').videoWidth === width, plexWidths.german);
+    await selectTrack(page, 'quality', 'direct');
+    await page.waitForFunction(() => document.querySelector('#quality').value === 'direct' &&
+      window.plexProbe.frame.kind === 'original');
+    const [a, b] = await Promise.all([advancing(page, 'original'), advancing(peer)]);
+    const skew = Math.abs(1000 * (a.time - b.time) - (a.at - b.at));
+    assert.ok(skew < 250, `Returned to Original ${skew.toFixed()} ms out of sync`);
+    assert.equal(await page.inputValue('#audio-track'), '13');
+  });
+
   test(engine + ' creates a file room and opens audio settings during playback', {
     skip: SKIP_REASON, timeout: 60_000,
   }, async t => {

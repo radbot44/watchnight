@@ -211,6 +211,12 @@ const watchPlayer = createWatchPlayer({
     renderTrackControls();
     playerUI.render();
   },
+  onSwitch: message => {
+    showRoomStatus(message);
+    if (!watchPlayer.getLocalFile() && !$('local-file-clear').hidden) resetLocalFileUI();
+    renderTrackControls();
+    playerUI.render();
+  },
   onError: (msg, error) => {
     const activeFileId = roomClient?.getState()?.media?.fileId;
     const wasDirect = Boolean(watchPlayer.getLocalFile()?.reader);
@@ -313,8 +319,13 @@ function buildPlayerUIState() {
 
 const playerUI = uburoomPlayerUI.mount({
   getState: buildPlayerUIState,
-  // WatchNight reopens Plex HLS instead of keeping an outgoing audio track alive.
-  getAudioChange: () => null,
+  getAudioChange: () => {
+    const next = watchPlayer.pendingAudioId();
+    if (!next || next === trackInfo.selectedAudioId) return null;
+    const from = trackInfo.audioTracks?.find(t => t.id === trackInfo.selectedAudioId);
+    const to = trackInfo.audioTracks?.find(t => t.id === next);
+    return from && to ? uburoomPlayerUI.audioChangeLabel(from, to) : null;
+  },
   execute: (actionOrCmd, args) => {
     const action = typeof actionOrCmd === 'object' ? actionOrCmd?.action : actionOrCmd;
     const cmdArgs = typeof actionOrCmd === 'object' ? actionOrCmd?.args : args;
@@ -340,7 +351,7 @@ const playerUI = uburoomPlayerUI.mount({
         $('local-subtitle-clear').hidden = true;
       }
       watchPlayer.setSubtitleTrack(subId, getTarget);
-      trackInfo.selectedSubtitleId = subId;
+      trackInfo.selectedSubtitleId = watchPlayer.getSubtitleId();
     }
     if ('subtitleMode' in patch) {
       prefs.subtitleMode = patch.subtitleMode;
@@ -871,8 +882,6 @@ $('local-file-input').onchange = async e => {
   playerUI.render();
 };
 $('local-file-clear').onclick = () => {
-  $('local-file-status').textContent = 'Streaming from Plex.';
-  $('local-file-clear').hidden = true;
   watchPlayer.clearLocalFile(getTargetPos);
   playerUI.render();
 };
@@ -931,15 +940,17 @@ function renderTrackControls() {
 
 $('quality').onchange = e => watchPlayer.setQuality(e.target.value, getTargetPos);
 $('audio-track').onchange = e => {
-  trackInfo.selectedAudioId = e.target.value;
   watchPlayer.setAudioTrack(e.target.value, getTargetPos);
+  trackInfo.selectedAudioId = watchPlayer.getAudioId() || trackInfo.selectedAudioId;
+  renderTrackControls();
   playerUI.render();
 };
 $('subtitle-track').onchange = e => {
   const val = e.target.value;
   if (val !== 'local' && localSubFile) { localSubFile = null; $('local-subtitle-clear').hidden = true; }
-  trackInfo.selectedSubtitleId = val === 'local' ? null : (val || null);
-  watchPlayer.setSubtitleTrack(trackInfo.selectedSubtitleId, getTargetPos);
+  watchPlayer.setSubtitleTrack(val === 'local' ? null : (val || null), getTargetPos);
+  trackInfo.selectedSubtitleId = watchPlayer.getSubtitleId();
+  renderTrackControls();
   playerUI.render();
 };
 
