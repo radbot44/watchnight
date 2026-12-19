@@ -8,7 +8,9 @@ WatchNight is a lightweight Cloudflare Workers companion to [uburoom](https://gi
 2. Open **Invite** in the Room card to copy the link or share it. Friends opening a shared invite enter their name (or keep the generated name) and choose **Join & watch** to join, connect directly, and begin buffering in one step—or choose **Use my own copy** to play a local file instead.
 3. Press Play when everyone is ready. By default anyone in the room can play, pause, or seek (the room leader can change **Everyone can control** from the Room `⋯` menu).
 
-No account is needed. Local and direct playback require WebCodecs and a supported video codec. When playing separate local copies, use the same cut—WatchNight warns when runtimes differ by more than 30 seconds, though matching runtimes do not guarantee matching edits. Refreshing requires picking the file again; file selections stay in memory only.
+No account is needed. File playback requires WebCodecs, OffscreenCanvas and a supported video codec. Direct sharing also needs WebRTC. Without WebRTC you can still use your own copy. If your browser lacks file playback support, you can join the room as a guest.
+
+When playing separate local copies, use the same cut. WatchNight warns when runtimes differ by more than 30 seconds, though matching runtimes do not guarantee matching edits. Refreshing requires picking the file again because file selections stay in memory only.
 
 Use **Add file** in Queue to line up more titles while watching, or after a title ends. Each file remembers its own sharing preference: turning **Share with room** off keeps that file private on your device. Viewers who opted into receiving shared files automatically preload upcoming shared titles one at a time once the current title is sufficiently buffered (toggle **Preload upcoming files** in **Uploads**).
 
@@ -16,9 +18,11 @@ File playback uses the pinned uburoom queue, history, and Auto-play controls. Wa
 
 ## Changing playback during a watch
 
-When you change Plex quality or a transcoded audio track, your current stream continues while the new one loads and catches up to the room. If the switch fails, you can retry the same option. Your friend keeps their own playback settings. Preparing a change can briefly require two streams from your Plex server.
+When you change Plex quality or a transcoded audio track, your current stream continues while the new one loads and catches up to the room. The player shows progress and any failure in fullscreen and in settings. You can retry the same option. Your friend keeps their own playback settings. Preparing a change can briefly require two streams from your Plex server. WatchNight retries temporary failures when releasing the old stream.
 
 When you seek together, the room waits for both players to be ready and allows time for the start command to reach everyone. If someone is still loading after 10 seconds, follow the prompt in the player.
+
+If a room connection drops briefly, an active file transfer can wait up to five seconds for an authorized source to reconnect. Your browser checks its playback position before reporting Ready again. If the leader leaves during playback, an eligible replacement can keep the room playing. A paused room stays paused.
 
 ## Private room-scoped file sharing
 
@@ -99,7 +103,7 @@ WATCHNIGHT_TEST_VIDEO=/path/to/sample.mp4 npm run test:browser
 
 Set `WATCHNIGHT_CHROMIUM_CHANNEL=chrome` to run the Chromium cases in installed Google Chrome. The suite also runs Firefox. Both browsers check file room creation and the audio settings during playback.
 
-The two-viewer Plex tests use FFmpeg on `PATH` with libx264 and AAC to generate a short movie and HLS streams in a temporary directory. They intercept discovery and media requests locally and need no Plex account or private media. They check continued playback during quality and audio changes, retry after a refused stream and alignment when returning to Original. If FFmpeg is missing, only the Plex cases skip. To run these cases alone, run `npm run stage` followed by `node --test --test-name-pattern=" Plex " tests/browser/swarm.browser.test.mjs`.
+The two-viewer Plex tests use FFmpeg on `PATH` with libx264 and AAC to generate a short movie and HLS streams in a temporary directory. They intercept discovery and media requests locally and need no Plex account or private media. They check continued playback during quality and audio changes, visible failures and retries, cleanup of retired sessions, and alignment when returning to Original. If FFmpeg is missing, only the Plex cases skip. To run these cases alone, run `npm run stage` followed by `node --test --test-name-pattern=" Plex " tests/browser/swarm.browser.test.mjs`.
 
 `npm test` stages and verifies `dist/public` and runs fast local Worker, Durable Object, room-scoped swarm authorization, retry-guard, and STUN/relay rejection tests without needing a Plex account, media files, or Cloudflare credentials.
 
