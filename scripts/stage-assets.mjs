@@ -1,4 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spriteMarkup, svgMarkup, resolveName } from '../upstream/uburoom/shared/icons-data.mjs';
@@ -93,7 +94,11 @@ export function stageAssets() {
   });
   const sprite = spriteMarkup().replace(/<symbol id="icon-([^"]+)"[^>]*>.*?<\/symbol>/gs,
     (symbol, id) => needed.has(id) ? symbol : '');
-  writeFileSync(page, html.replace('<!--initial-icons-->', sprite));
+  // Fonts are immutable for a year. Keep the preload and CSS on the same URL.
+  const fontPath = '/assets/fonts/UburoomSans-Variable.woff2';
+  const fontHash = createHash('sha256').update(readFileSync(join(upWeb, fontPath))).digest('hex').slice(0, 12);
+  const versionFont = text => text.replaceAll(fontPath, fontPath + '?v=' + fontHash);
+  writeFileSync(page, versionFont(html.replace('<!--initial-icons-->', sprite)));
 
   for (const rel of [
     'ubuplayer.js',
@@ -161,7 +166,7 @@ export function stageAssets() {
     'styles/exceptions.css',
   ].map(rel => readFileSync(join(upWeb, rel), 'utf8')).join('\n');
   mkdirSync(join(out, 'styles'), { recursive: true });
-  writeFileSync(join(out, 'styles', 'uburoom.css'), cssBundle);
+  writeFileSync(join(out, 'styles', 'uburoom.css'), versionFont(cssBundle));
 
   for (const rel of ['playback-policy.mjs', 'icons-data.mjs', 'room-protocol.mjs', 'library-progress.mjs', 'library-cards.mjs', 'upload-index.mjs', 'ubumfa.mjs', 'direct-cache.mjs', 'direct-diagnostics.mjs', 'direct-integrity.mjs', 'direct-file.mjs', 'direct-swarm.mjs', 'direct-room.mjs', 'sync']) {
     copy(join(upShared, rel), join(out, 'shared', rel));
