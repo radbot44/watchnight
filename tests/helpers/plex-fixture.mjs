@@ -85,7 +85,7 @@ function instrumentViewer({ id, original }) {
 }
 
 async function joinViewer(page, origin, room, id, original) {
-  const plan = { manifests: [], partAudio: [] };
+  const plan = { manifests: [], partAudio: [], stopResponses: [], stops: [] };
   const mp4 = files.get('file.mp4');
   const part = {
     id: '100', key: '/library/parts/100/file.mp4', size: mp4.length,
@@ -110,7 +110,11 @@ async function joinViewer(page, origin, room, id, original) {
       plan.partAudio.push(url.searchParams.get('audioStreamID'));
       return route.fulfill({ json: {} });
     }
-    if (path.endsWith('/identity') || path.endsWith('/stop')) {
+    if (path.endsWith('/stop')) {
+      plan.stops.push(url.searchParams.get('session'));
+      return route.fulfill({ status: plan.stopResponses.shift() ?? 200, json: {} });
+    }
+    if (path.endsWith('/identity')) {
       return route.fulfill({ json: {} });
     }
     if (path.endsWith('/sections')) {
@@ -130,7 +134,7 @@ async function joinViewer(page, origin, room, id, original) {
     if (path.endsWith('/start.m3u8')) {
       const audio = url.searchParams.get('audioStreamID');
       const rate = url.searchParams.get('maxVideoBitrate');
-      plan.manifests.push({ audio, rate });
+      plan.manifests.push({ audio, rate, session: url.searchParams.get('session') });
       if (rate === plan.refuse) return route.fulfill({ status: 403, body: 'Unavailable quality' });
       const variant = audio === '13' ? 'german' : rate === '8000' ? 'retry' : 'base';
       return route.fulfill({ contentType: 'application/vnd.apple.mpegurl', body: files.get(variant + '.m3u8') });

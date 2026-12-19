@@ -128,6 +128,24 @@ for (const engine of ['Chromium', 'Firefox']) {
     await Promise.all([advancing(page), advancing(peer)]);
   });
 
+  test(engine + ' Plex retries a transient stop only for the retired session', {
+    skip: plexSkip, timeout: 60_000,
+  }, async t => {
+    const { page, peer, plan } = await plexPair(t, false);
+    const original = plan.manifests.at(-1).session;
+    assert.ok(original);
+    plan.stopResponses.push(503);
+    const stopped = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith('/stop') && url.searchParams.get('session') === original && response.ok();
+    }, { timeout: 8000 });
+    await Promise.all([stopped, selectTrack(page, 'quality', '1080p8')]);
+    assert.notEqual(plan.manifests.at(-1).session, original);
+    assert.deepEqual(plan.stops, [original, original]);
+    assert.equal(await page.inputValue('#quality'), '1080p8');
+    await Promise.all([advancing(page), advancing(peer)]);
+  });
+
   test(engine + ' Plex keeps the old source moving during preparation and aligns Original with the peer', {
     skip: plexSkip, timeout: 60000,
   }, async t => {

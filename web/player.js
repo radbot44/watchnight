@@ -190,12 +190,21 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     onReady?.();
   }
 
-  function stopPlexTranscode(stream) {
+  async function stopPlexTranscode(stream) {
     if (!stream?.transcode) return;
     const { uri, token, session } = stream.transcode;
     stream.transcode = null;
     const url = `${uri}/video/:/transcode/universal/stop?session=${encodeURIComponent(session)}&X-Plex-Token=${encodeURIComponent(token)}`;
-    fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', keepalive: true }).catch(() => {});
+    // A failed stop can occupy the last transcode slot. Only retry the
+    // retired session, never whichever stream happens to be active later.
+    for (const delay of [0, 350, 1400]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      const response = await fetch(url, {
+        mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer',
+        keepalive: true, signal: AbortSignal.timeout(5000),
+      }).catch(() => null);
+      if (response && response.status < 500 && response.status !== 408) return;
+    }
   }
 
   function clearEmbeddedSubtitles() {
