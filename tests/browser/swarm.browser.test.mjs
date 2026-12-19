@@ -750,6 +750,47 @@ test(
   },
 );
 
+test('a playing guest reports Ready again after the room socket reconnects', {
+  skip: SKIP_REASON, timeout: 60_000,
+}, async t => {
+  const host = await openContext(ff);
+  const guest = await openContext(chrom);
+  t.after(() => Promise.all([host.ctx.close(), guest.ctx.close()]));
+  await guest.page.addInitScript(() => {
+    window.roomConnections = [];
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        if (this.url.endsWith('/ws')) window.roomConnections.push(this);
+        if (window.roomConnections.length === 2) this.addEventListener('message', event => {
+          if (JSON.parse(event.data).type === 'state') window.rejoined = true;
+        });
+      }
+    };
+  });
+  await host.page.goto(server.origin);
+  await host.page.click('#file-start');
+  await host.page.fill('#guest-name', 'Host');
+  await addFileInDialog(host.page, fixtures.small, 'Copies', { share: false });
+  await host.page.waitForURL(/\/r\/[a-z0-9]+$/);
+  await guest.page.goto(host.page.url());
+  await guest.page.fill('#invite-guest-name', 'Guest');
+  await guest.page.click('#invite-join-primary');
+  await guest.page.waitForSelector('#file-dialog[open]');
+  await addFileInDialog(guest.page, fixtures.small, null, { share: false });
+  const bothReady = () => Promise.all([host.page, guest.page].map(p =>
+    p.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2, null, { timeout: 8000 })));
+  await bothReady();
+  await host.page.click('#player-play');
+  await waitTime(guest.page, 3);
+  await guest.page.evaluate(() => window.roomConnections[0].close(4000, 'Reconnect'));
+  // Observe the new connection's first snapshot before checking the roster.
+  await guest.page.waitForFunction(() => window.rejoined, null, { timeout: 8000 });
+  await waitTime(guest.page, 6);
+  await bothReady();
+  await waitTime(host.page, 7);
+});
+
 test('Firefox keeps an unsupported direct file stopped across room updates', {
   skip: SKIP_REASON, timeout: 60_000,
 }, async t => {

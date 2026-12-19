@@ -34,6 +34,7 @@ export function createRoomClient({
   const { surface } = watchPlayer;
 
   let ws = null;
+  let joined = false;
   let state = null;
   let receivedAt = 0;
   let mediaLoadedVersion = null;
@@ -173,6 +174,7 @@ export function createRoomClient({
   }
 
   function reportReadiness() {
+    if (!joined || ws?.readyState !== WebSocketImpl.OPEN) return Promise.resolve();
     if (!state?.media || mediaLoadedVersion !== state.mediaVersion || !state.readinessVersion) return Promise.resolve();
     const key = `${state.mediaVersion}:${state.readinessVersion}`;
     if (lastReadinessReported === key) return Promise.resolve();
@@ -230,7 +232,7 @@ export function createRoomClient({
   const cleanups = events.map(ev => {
     const listener = () => {
       if (ev === 'timeupdate') {
-        if (state?.media && mediaLoadedVersion === state.mediaVersion && readyVersion !== state.mediaVersion) {
+        if (state?.media && mediaLoadedVersion === state.mediaVersion && !lastReadinessReported) {
           void reportReadiness();
         }
         return;
@@ -306,6 +308,7 @@ export function createRoomClient({
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     const socket = new WebSocketImpl(wsEndpoint());
+    joined = false;
     ws = socket;
     onConnection?.('connecting');
     socket.addEventListener('open', () => {
@@ -366,6 +369,9 @@ export function createRoomClient({
         }
         const prevMediaVersion = state?.mediaVersion;
         const prevReadiness = state?.readinessVersion;
+        // Joining clears the server's Ready flag even if this tab kept its
+        // decoder running. Wait for this socket's snapshot to check alignment.
+        joined = true;
         sync.transition(msg);
         state = msg;
         receivedAt = performance.now();
@@ -385,9 +391,7 @@ export function createRoomClient({
           sync.reset();
           onMediaChange?.(msg.media, msg.mediaVersion);
         } else {
-          void sync.synchronize().then(() => {
-            if (state?.waitingForReady || state?.readiness) return reportReadiness();
-          });
+          void sync.synchronize().then(reportReadiness);
         }
       }
     });
