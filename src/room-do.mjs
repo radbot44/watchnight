@@ -121,7 +121,17 @@ export class RoomDurableObject extends DurableObject {
     this.allHosts = true;
     this.loaded = false;
     this.coordinator = createRoomCoordinator({
-      authorize: policyAuthorize,
+      authorize: (actor, room, action) => {
+        // A handoff queues behind the election. Recheck it when the command
+        // actually runs so a new host, title or intervening pause wins.
+        const handoff = actor?.handoff;
+        if (handoff && (room !== this.room || room.closed || room.epoch !== handoff.epoch ||
+            room.revision !== handoff.revision || room.mediaVersion !== handoff.mediaVersion ||
+            room.hostViewerId !== handoff.viewerId || this.livePeer(handoff.viewerId) !== actor.peerId)) {
+          return { ok: false };
+        }
+        return policyAuthorize(actor, room, action);
+      },
       now: () => this.clock.now(),
       checkpointMs: 30_000,
       extensions: queueExtension,
@@ -132,6 +142,21 @@ export class RoomDurableObject extends DurableObject {
         void this.checkExpiry();
       },
       onEffect: (room, effect) => {
+        if (effect.type === 'host-elected' && effect.replay && room.media) {
+          const { viewerId } = effect;
+          const viewer = room.viewers.get(viewerId);
+          if (!viewer || !this.livePeer(viewerId)) return;
+          const { epoch, revision, mediaVersion } = room;
+          // The shared authority freezes playback before changing hosts.
+          // Only its explicit replay instruction can restart a playing room.
+          void this.coordinator.dispatch(room, {
+            type: 'command',
+            actor: { ...viewer.actor, handoff: { viewerId, epoch, revision, mediaVersion } },
+            command: { action: 'media.play', args: {} },
+          }).then(result => {
+            if (result.error?.status >= 500) this.reportSaveFailure();
+          }).catch(() => this.reportSaveFailure());
+        }
         if (effect.type === 'cancel-autoplay') {
           this.downgradeCountdown(room);
           this.syncCountdown();

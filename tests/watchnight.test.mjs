@@ -335,6 +335,33 @@ test('a file title starts paused, shares only display metadata and allows guest 
   assert.equal(friend.state.queueSummary.queueLength, 0);
 });
 
+test('electing a live cohost continues playback but never undoes a pause', async t => {
+  for (const pause of [false, true]) {
+    const id = await createRoom();
+    const creator = await join(t, id);
+    const guest = await join(t, id);
+    const loaded = guest.receive(m => m.type === 'state' && m.media);
+    assert.ok((await creator.command('queue.playNow', { item: { file: { title: 'Clip', durationMs: 60000 } } })).ok);
+    const { mediaVersion, readinessVersion } = await loaded;
+    const playing = guest.receive(m => m.type === 'state' && !m.state.paused);
+    for (const viewer of [creator, guest]) viewer.send({ type: 'ready', mediaVersion, readinessVersion, ready: true });
+    assert.ok((await creator.command('media.play')).ok);
+    const start = await playing;
+    if (pause) assert.ok((await creator.command('media.pause')).ok);
+    const elected = guest.receive(m => m.type === 'state' && m.viewers.length === 1 && m.epoch !== start.epoch &&
+      (pause || !m.state.paused));
+    await creator.leave();
+    const state = await elected;
+    assert.equal(state.you.role, 'host');
+    assert.equal(state.you.canPlayback, true);
+    assert.equal(state.mediaVersion, mediaVersion);
+    assert.equal(state.state.paused, pause);
+    // Wait for a subsequent round trip so the negative case covers queued effects.
+    assert.equal((await guest.command('media.play', {}, start)).status, 409);
+    assert.equal(guest.state.state.paused, pause);
+  }
+});
+
 test('file queue keeps distinct copies through reorder, advance and replay', async t => {
   const id = await createRoom();
   const host = await join(t, id);
