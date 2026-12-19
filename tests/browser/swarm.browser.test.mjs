@@ -951,3 +951,64 @@ test(
     failed = false;
   },
 );
+
+for (const engine of ['Chromium', 'Firefox']) {
+  test(`${engine} file invites keep guest access without decoders and private playback without WebRTC`, {
+    skip: SKIP_REASON, timeout: 60_000,
+  }, async t => {
+    const browser = engine === 'Chromium' ? chrom : ff;
+    const host = await chrom.newPage();
+    const guest = await browser.newPage();
+    const local = await browser.newPage();
+    t.after(() => Promise.all([host.close(), guest.close(), local.close()]));
+    const collector = createCollector();
+    for (const [label, page] of [['host', host], ['guest', guest], ['local', local]]) {
+      instrumentPage(page, label, collector);
+    }
+    await host.goto(server.origin);
+    await host.click('#file-start');
+    await host.fill('#guest-name', 'Host');
+    await addFileInDialog(host, fixtures.small, 'Shared film', { share: true });
+    await host.waitForURL(/\/r\/[a-z0-9]+$/);
+
+    for (const [page, missing] of [[guest, 'VideoDecoder'], [local, 'RTCPeerConnection']]) {
+      await page.addInitScript(key => {
+        Object.defineProperty(window, key, { value: undefined });
+        localStorage.setItem('watchnight.helpShare', 'true');
+      }, missing);
+      await page.goto(host.url());
+      await page.waitForSelector('#invite-join-panel');
+      assert.ok(await page.isHidden('#invite-contribute-row'));
+      assert.ok(await page.isVisible('#invite-disclosure'));
+      assert.match(await page.innerText('#invite-disclosure'), page === guest ? /WebCodecs/ : /WebRTC/);
+      await page.click('#invite-join-primary');
+    }
+    await guest.waitForSelector('#empty-hint:has-text("WebCodecs")');
+    assert.ok(await guest.isHidden('#file-dialog'));
+    for (const id of ['file-copy', 'direct-watch', 'upload-settings', 'queue-upload-open']) {
+      assert.ok(await guest.isHidden('#' + id), id);
+    }
+    assert.equal(await guest.locator('.queue-now-playing .direct-transfer').count(), 0);
+    assert.ok(await guest.locator('#playback-source-field').evaluate(field => field.hidden));
+    await local.waitForSelector('#file-dialog[open]');
+    await local.click('#file-cancel');
+    await local.click('#invite-join-without');
+    await local.click('.queue-now-playing .direct-more');
+    const menu = local.locator('.direct-menu:popover-open');
+    assert.equal(await menu.getByText('Watch directly').count(), 0);
+    await menu.getByText('Use my own copy').click();
+    await local.waitForSelector('#file-dialog[open]');
+    await addFileInDialog(local, fixtures.small, null, { share: false });
+    await host.waitForFunction(() => document.querySelectorAll('.wn-ready-dot').length === 3 &&
+      document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
+    await host.click('#player-play');
+    await Promise.all([waitTime(host, 1.5), waitTime(local, 1.5)]);
+    for (const page of [guest, local]) {
+      const diag = await page.evaluate(() => window.watchNightDiagnostics());
+      assert.equal(diag.swarm.contributing, false);
+      assert.equal(diag.peers.length, 0);
+      assert.equal(await page.evaluate(() => localStorage.getItem('watchnight.helpShare')), 'true');
+    }
+    assertCleanCollector(collector);
+  });
+}

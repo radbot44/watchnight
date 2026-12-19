@@ -80,7 +80,7 @@ export function stageAssets() {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
 
-  for (const name of ['index.html', 'boot.js', 'startup.js', 'app.js', 'plex.js', 'player.js', 'room.js', 'direct.js', 'style.css', '_headers']) {
+  for (const name of ['index.html', 'boot.js', 'startup.js', 'file-support.js', 'app.js', 'plex.js', 'player.js', 'room.js', 'direct.js', 'style.css', '_headers']) {
     copy(join(root, 'web', name), join(out, name));
   }
   // Only ship the first paint's icons in the public lobby. The watch app

@@ -15,7 +15,8 @@ import {
   getMetadata, getNextEpisodeDescriptor, getStoredAuth, resolveMediaForViewer,
   signInWithPlex, signOutPlex,
 } from './plex.js';
-import { IS_MOBILE, QUALITIES, SUPPORTS_WEBCODECS, createWatchPlayer } from './player.js';
+import { IS_MOBILE, QUALITIES, createWatchPlayer } from './player.js';
+import { SUPPORTS_WEBCODECS, FILE_PLAYBACK_HINT, DIRECT_PLAYBACK_HINT } from './file-support.js';
 import { probeLocalFile } from '/ubuplayer.js';
 import { createRoomClient } from './room.js';
 import { panelFor, appendAction } from '/watch-menu.js';
@@ -456,7 +457,7 @@ function buildQueueUIState() {
     mediaVersion: st.mediaVersion || '',
     title: st.media?.title || '',
     canBrowse: Boolean(auth.token && auth.user && !fileSession(st)),
-    canUploadFiles: Boolean(st.you?.canQueue && (fileSession(st) || (!auth.user && !st.media && !st.hasNext))),
+    canUploadFiles: Boolean(SUPPORTS_WEBCODECS && st.you?.canQueue && (fileSession(st) || (!auth.user && !st.media && !st.hasNext))),
     hasNext: Boolean(st.hasNext),
     autoplay: { enabled: st.autoplay?.enabled !== false },
     state: {
@@ -571,6 +572,7 @@ uburoomControls.content(addFile, { label: 'Add file', icon: 'plus', responsive: 
 addFile.title = addFile.ariaLabel = 'Add file to queue';
 
 function renderSharedFile(row, item, current) {
+  if (!SUPPORTS_WEBCODECS) return;
   const copy = localCopies.get(item.fileId)?.file;
   renderFileStatus(row, {
     direct,
@@ -738,6 +740,11 @@ $('sync-correction').value = prefs.syncCorrection;
 $('sync-correction').onchange = e => { prefs.syncCorrection = e.target.value; savePrefs(); };
 $('ubuplayer-enabled').checked = Boolean(prefs.useUbuPlayer && SUPPORTS_WEBCODECS);
 $('ubuplayer-enabled').disabled = !SUPPORTS_WEBCODECS;
+if (!SUPPORTS_WEBCODECS) {
+  $('ubuplayer-hint').textContent = FILE_PLAYBACK_HINT;
+  $('settings-playback-source').hidden = true;
+  $('playback-source-field').hidden = true;
+}
 $('ubuplayer-enabled').onchange = e => {
   prefs.useUbuPlayer = e.target.checked;
   savePrefs();
@@ -776,7 +783,7 @@ $('subtitle-offset').onchange = e => setSubtitleOffset(Number(e.target.value));
 
 // Only the File object in this tab is used for playback. Never serialize it.
 async function checkCopy(file, media, signal) {
-  if (!SUPPORTS_WEBCODECS) throw new Error('Local playback requires a browser with WebCodecs.');
+  if (!SUPPORTS_WEBCODECS) throw new Error(FILE_PLAYBACK_HINT);
   const probe = await probeLocalFile(file, { signal });
   if (!probe.webCodecsSupported) throw new Error('This browser cannot decode that video. Choose another copy.');
   const durationMs = Math.round(probe.duration * 1000);
@@ -1096,8 +1103,8 @@ function renderTransport() {
   $('stage').classList.toggle('ending-active', endingActive);
   $('ending-stage').hidden = !endingActive;
   $('empty-stage').hidden = (hasMedia && !waiting) || endingActive || !currentRoomId;
-  const unsupported = needsCopy && unsupportedDirectFile?.fileId === st.media.fileId;
-  showCodecError(unsupported && unsupportedDirectFile.message);
+  const unsupported = needsCopy && (!SUPPORTS_WEBCODECS || unsupportedDirectFile?.fileId === st.media.fileId);
+  showCodecError(unsupported && (unsupportedDirectFile?.message || FILE_PLAYBACK_HINT));
   if (!unsupported) $('empty-title').textContent = waiting ? st.media.title : 'Nothing playing yet';
   const activeInfo = st?.media?.fileId ? direct.getFileTransferInfo(st.media.fileId) : null;
   const watchBtn = $('direct-watch');
@@ -1109,7 +1116,7 @@ function renderTransport() {
   retryBtn.hidden = true;
   discEl.hidden = true;
   if (contribRow) contribRow.hidden = true;
-  copyBtn.hidden = !needsCopy;
+  copyBtn.hidden = !needsCopy || !SUPPORTS_WEBCODECS;
   copyBtn.className = 'primary';
   $('empty-share').hidden = Boolean(needsCopy && (activeInfo?.role === 'offered' || activeInfo?.role === 'receiver'));
 
@@ -1120,7 +1127,9 @@ function renderTransport() {
       $('empty-hint').textContent = receiverHint(activeInfo, mediaError);
       retryBtn.hidden = activeInfo.status !== 'failed';
       copyBtn.className = 'quiet';
-    } else if (activeInfo?.role === 'offered' && direct.capable) {
+    } else if (activeInfo?.role === 'offered' && !direct.capable) {
+      $('empty-hint').textContent = mediaError || DIRECT_PLAYBACK_HINT;
+    } else if (activeInfo?.role === 'offered') {
       const sender = activeInfo.senderName || 'A viewer';
       const sizeBit = activeInfo.totalBytes ? ` · ${formatBytes(activeInfo.totalBytes)}` : '';
       $('empty-hint').textContent = `${fmtTime(st.media.duration)}${sizeBit} · Shared by ${sender}`;
@@ -1611,7 +1620,7 @@ function renderEnding(st) {
   $('ending-cancel').hidden = ending.state !== 'countdown' || !Boolean(st.you?.canAutoplay);
   $('ending-watch-again').hidden = !ending.completed || !Boolean(st.you?.canPlayback || st.you?.canChooseMedia);
   $('ending-browse').hidden = !auth.user || fileSession(st);
-  $('ending-add-file').hidden = !fileSession(st) || !st.you?.canQueue;
+  $('ending-add-file').hidden = !SUPPORTS_WEBCODECS || !fileSession(st) || !st.you?.canQueue;
 
   if (ending.state === 'countdown' && ending.countdown) {
     const updateCountdown = () => {
@@ -1817,7 +1826,7 @@ function updateAuthUI() {
   const pitch = $('lobby-pitch');
   if (pitch) pitch.hidden = false;
   lobby.classList.remove('file-invite');
-  $('file-start').hidden = false;
+  $('file-start').hidden = !SUPPORTS_WEBCODECS;
   $('file-start').className = 'quiet';
   $('file-start').textContent = 'Watch a file together';
   $('library-content').hidden = !signedIn;
@@ -2276,6 +2285,7 @@ export function joinAsGuest({ code, name, autoReceive = false, contribute = fals
 }
 
 export function openFileDialog({ code = '', media = null, inRoom = false, presetName = '' } = {}) {
+  if (!SUPPORTS_WEBCODECS && !code) return showRoomStatus(FILE_PLAYBACK_HINT);
   const dialog = $('file-dialog');
   const form = $('file-form');
   form.reset();
@@ -2285,7 +2295,7 @@ export function openFileDialog({ code = '', media = null, inRoom = false, preset
   const canShareInDialog = Boolean(
     isAddingNew && direct.capable && (!inRoom || st?.you?.canChooseMedia),
   );
-  $('file-heading').textContent = media?.title || (inRoom ? 'Add file' : code ? 'Use your own copy' : 'Watch a file together');
+  $('file-heading').textContent = media?.title || (inRoom ? 'Add file' : code ? 'Join as guest' : 'Watch a file together');
   $('guest-label').hidden = inRoom || Boolean(auth.user);
   if (!$('guest-label').hidden) {
     let saved = presetName.trim();
@@ -2295,7 +2305,7 @@ export function openFileDialog({ code = '', media = null, inRoom = false, preset
     // Earlier clients saved the placeholder even when no name was chosen.
     guestInput.value = saved && saved !== 'Guest' ? saved : ubunym().fullName;
   }
-  $('file-fields').hidden = Boolean(code && !media);
+  $('file-fields').hidden = !SUPPORTS_WEBCODECS || Boolean(code && !media);
   $('file-label').textContent = code ? 'Your copy (optional)' : media ? 'Your copy' : 'Video file';
   $('file-pick-btn').textContent = code ? 'Choose your copy…' : media ? 'Choose your copy…' : 'Choose video file…';
   $('file-pick-btn').hidden = false;
@@ -2304,7 +2314,7 @@ export function openFileDialog({ code = '', media = null, inRoom = false, preset
   $('file-selected-summary').hidden = true;
   fileDialogMode = inRoom ? (media ? 'copy' : 'add') : code ? 'join' : 'create';
   $('file-share-row').hidden = !canShareInDialog;
-  $('file-copy-hint').hidden = canShareInDialog || Boolean(code && !media);
+  $('file-copy-hint').hidden = canShareInDialog || $('file-fields').hidden;
   if (canShareInDialog) $('file-share-toggle').checked = sessionSharePref;
   if (fileDialogMode === 'copy') $('file-submit').textContent = 'Use this copy';
   else if (fileDialogMode === 'join') $('file-submit').textContent = 'Join room';

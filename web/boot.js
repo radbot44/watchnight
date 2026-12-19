@@ -1,4 +1,5 @@
 import { startup, helpSharePreference, rememberHelpShare } from './startup.js';
+import { SUPPORTS_WEBCODECS, SUPPORTS_DIRECT, FILE_PLAYBACK_HINT, DIRECT_PLAYBACK_HINT } from './file-support.js';
 import { ubunym } from '/shared/ubumfa.mjs';
 
 const $ = id => document.getElementById(id);
@@ -99,7 +100,9 @@ if (document.documentElement.dataset.signedIn) {
       invitePrimary.disabled = true;
       try {
         const app = await loadApp();
-        if (inviteFile?.shared) {
+        if (!SUPPORTS_WEBCODECS) {
+          app.joinAsGuest({ code, name });
+        } else if (inviteFile?.shared && SUPPORTS_DIRECT) {
           const contribute = Boolean(inviteContributeToggle?.checked);
           rememberHelpShare(contribute);
           app.joinAsGuest({ code, name, autoReceive: true, contribute });
@@ -183,7 +186,7 @@ if (document.documentElement.dataset.signedIn) {
     if (invitePanel) invitePanel.hidden = true;
     if (pitch) pitch.hidden = false;
     if ($('file-start')) {
-      $('file-start').hidden = false;
+      $('file-start').hidden = !SUPPORTS_WEBCODECS;
       $('file-start').className = 'quiet';
       $('file-start').textContent = 'Watch a file together';
     }
@@ -243,7 +246,7 @@ if (document.documentElement.dataset.signedIn) {
         if (file.shared?.by) parts.push(`Shared by ${file.shared.by}`);
         if (subEl) subEl.textContent = parts.filter(Boolean).join(' · ');
 
-        if (file.shared) {
+        if (file.shared && SUPPORTS_DIRECT) {
           if (invitePrimary) {
             invitePrimary.textContent = 'Join & watch';
             invitePrimary.disabled = false;
@@ -260,13 +263,16 @@ if (document.documentElement.dataset.signedIn) {
           if (inviteWithout) inviteWithout.hidden = true;
         } else {
           if (invitePrimary) {
-            invitePrimary.textContent = 'Use my own copy';
+            invitePrimary.textContent = SUPPORTS_WEBCODECS ? 'Use my own copy' : 'Join as guest';
             invitePrimary.disabled = false;
           }
           if (inviteContributeRow) inviteContributeRow.hidden = true;
-          if (discEl) discEl.hidden = true;
+          if (discEl) {
+            discEl.textContent = !SUPPORTS_WEBCODECS ? FILE_PLAYBACK_HINT : file.shared ? DIRECT_PLAYBACK_HINT : '';
+            discEl.hidden = !discEl.textContent;
+          }
           if (inviteUseCopy) inviteUseCopy.hidden = true;
-          if (inviteWithout) inviteWithout.hidden = false;
+          if (inviteWithout) inviteWithout.hidden = !SUPPORTS_WEBCODECS;
         }
       } else {
         if (invitePanel) invitePanel.hidden = true;

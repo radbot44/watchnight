@@ -1,6 +1,7 @@
 import { HttpRangeReader, UbuPlayer, warmUbuPlayerGpu } from '/ubuplayer.js';
 import { createMediaSurface } from '/media-surface.js';
 import { getClientId } from './plex.js';
+import { SUPPORTS_WEBCODECS } from './file-support.js';
 
 export const QUALITIES = [
   { id: 'direct', label: 'Original' },
@@ -12,10 +13,6 @@ export const QUALITIES = [
 ];
 
 export const IS_MOBILE = /Mobi|Android|iPhone|iPad/i.test(globalThis.navigator?.userAgent || '');
-export const SUPPORTS_WEBCODECS =
-  typeof VideoDecoder === 'function' &&
-  typeof AudioDecoder === 'function' &&
-  typeof OffscreenCanvas === 'function';
 
 class DirectPlexRangeReader extends HttpRangeReader {
   fetchInit(rangeHeader, extraSignal) {
