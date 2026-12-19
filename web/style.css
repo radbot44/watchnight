@@ -578,6 +578,14 @@
     padding: var(--space-50) var(--space-14) var(--space-60);
   }
 
+  /* Leave room for the account row after rotating a phone. The video fits inside the stage. */
+  @media (orientation: landscape) and (max-height: 500px) {
+    body[data-layout='phone']:not(.outside-room, .idle-player, .theater, .immersive) .stage:not(:fullscreen) {
+      width: 100%;
+      max-height: max(160px, calc(100dvh - var(--watch-control-height) - var(--space-40)));
+    }
+  }
+
   /* Compact Room card header, roster rows and anchored menus */
   #options-panel {
     padding: var(--space-16) var(--space-18);

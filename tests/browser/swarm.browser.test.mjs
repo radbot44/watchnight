@@ -148,6 +148,14 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(plan.partAudio.at(-1), '13');
     assert.equal(await page.inputValue('#audio-track'), '13');
     await Promise.all([advancing(page), advancing(peer)]);
+
+    // Landscape phone controls should be in reach before a tap scrolls the page.
+    await page.setViewportSize({ width: 667, height: 375 });
+    await page.waitForSelector('body[data-layout="phone"]');
+    for (const selector of ['#stage', '#timeline', '#fullscreen']) {
+      const box = await page.locator(selector).boundingBox();
+      assert.ok(box && box.y >= 0 && box.y + box.height <= 375, selector + ' must fit above the fold');
+    }
   });
 
   test(engine + ' Plex retries a transient stop only for the retired session', {
