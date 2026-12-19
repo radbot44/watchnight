@@ -256,7 +256,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   function fail(stream, message, error) {
     if (pending === stream) {
       cancelSwitch();
-      onSwitch?.('Could not switch. Kept the previous stream.');
+      onSwitch?.('Could not switch. Kept the previous stream.', { failed: true });
     } else if (active === stream) {
       if (stream.mode === 'ubuplayer' && !localFile && stream.resolved) {
         void open(stream.resolved, { quality: '720p4', audioId: stream.audioId, subtitleId: stream.subtitleId,

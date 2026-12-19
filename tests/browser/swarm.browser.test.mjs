@@ -96,8 +96,19 @@ for (const engine of ['Chromium', 'Firefox']) {
   }, async t => {
     const { page, peer, plan } = await plexPair(t, false);
     plan.refuse = '8000';
-    await selectTrack(page, 'quality', '1080p8');
-    await page.locator('#room-status').filter({ hasText: /could not switch/i }).waitFor({ timeout: 5000 });
+    await page.locator('#stage').hover();
+    await page.click('#fullscreen');
+    await page.waitForSelector('#stage:fullscreen');
+    const status = page.locator('#stage:fullscreen > #switch-status');
+    const gate = Promise.withResolvers();
+    plan.hold = gate.promise;
+    try {
+      await selectTrack(page, 'quality', '1080p8');
+      await status.filter({ hasText: /switching stream/i }).waitFor({ timeout: 5000 });
+    } finally {
+      gate.resolve();
+    }
+    await status.filter({ hasText: /could not switch/i }).waitFor({ timeout: 5000 });
     assert.equal(await page.inputValue('#quality'), '720p4');
     await Promise.all([advancing(page), advancing(peer)]);
     assert.equal(plan.manifests.at(-1).rate, '8000');
@@ -106,16 +117,27 @@ for (const engine of ['Chromium', 'Firefox']) {
     await selectTrack(page, 'quality', '1080p8');
     await page.waitForFunction(width => document.querySelector('#quality').value === '1080p8' &&
       document.querySelector('#video').videoWidth === width, plexWidths.retry);
+    assert.ok(await status.isHidden());
+    await page.evaluate(() => document.exitFullscreen());
     await Promise.all([advancing(page), advancing(peer)]);
     assert.ok(plan.manifests.length > count);
     assert.equal(plan.manifests.at(-1).rate, '8000');
 
     // Plex already accepted the language PUT when the replacement playlist fails.
+    const desktop = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('#stage').hover();
+    await page.click('#tracks-open');
     plan.refuse = '8000';
     await Promise.all([
       page.waitForRequest(r => r.method() === 'PUT' && new URL(r.url()).searchParams.get('audioStreamID') === '12'),
-      selectTrack(page, 'audio-track', '13'),
+      page.selectOption('#tracks-dialog:modal #audio-track', '13'),
     ]);
+    await page.locator('#tracks-dialog:modal [role=status]').filter({ hasText: /could not switch/i }).waitFor({ timeout: 5000 });
+    await page.click('#tracks-close');
+    await page.locator('#switch-status').filter({ hasText: /could not switch/i }).waitFor({ timeout: 5000 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize(desktop);
     await Promise.all([advancing(page), advancing(peer)]);
     assert.equal(plan.manifests.at(-1).audio, '13');
     assert.deepEqual(plan.partAudio.slice(-2), ['13', '12']);

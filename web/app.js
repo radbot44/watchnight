@@ -197,6 +197,7 @@ let mediaError = '';
 let unsupportedDirectFile = null;
 let scrubbing = false;
 let seekFeedbackTimer = null;
+let switchStatusTimer = null;
 
 const plexAdapter = createPlexLibraryAdapter(() => servers);
 
@@ -211,13 +212,14 @@ const watchPlayer = createWatchPlayer({
     renderTrackControls();
     playerUI.render();
   },
-  onSwitch: message => {
-    showRoomStatus(message);
+  onSwitch: (message, { failed } = {}) => {
+    showSwitchStatus(message, failed);
     if (!watchPlayer.getLocalFile() && !$('local-file-clear').hidden) resetLocalFileUI();
     renderTrackControls();
     playerUI.render();
   },
   onError: (msg, error) => {
+    showSwitchStatus('');
     const activeFileId = roomClient?.getState()?.media?.fileId;
     const wasDirect = Boolean(watchPlayer.getLocalFile()?.reader);
     const unsupported = activeFileId && wasDirect && error?.kind === 'codec-unsupported';
@@ -646,6 +648,16 @@ function showRoomStatus(text) {
   el.hidden = !text;
 }
 
+// The fullscreen stage excludes the room header, and the modal makes the stage inert.
+function showSwitchStatus(text, failed = false) {
+  clearTimeout(switchStatusTimer);
+  for (const el of [$('switch-status'), $('settings-switch-status')]) {
+    el.textContent = text;
+    el.hidden = !text;
+  }
+  if (failed) switchStatusTimer = setTimeout(() => showSwitchStatus(''), 6000);
+}
+
 function showSeekFeedback(text, side = '') {
   const el = $('seek-feedback');
   clearTimeout(seekFeedbackTimer);
@@ -877,6 +889,7 @@ $('local-file-input').onchange = async e => {
     return;
   }
   $('local-file-status').textContent = `Local file: ${file.name}`;
+  showSwitchStatus('');
   $('local-file-clear').hidden = false;
   watchPlayer.openLocalFile(file, getTargetPos);
   playerUI.render();
@@ -1722,6 +1735,7 @@ function resetLocalFileUI() {
 }
 
 function resetMedia() {
+  showSwitchStatus('');
   unsupportedDirectFile = null;
   mediaWork.abort();
   mediaWork = new AbortController();
