@@ -103,24 +103,41 @@ function normalizeTracks(list, kind) {
   }));
 }
 
+// A long GOP can take longer to decode than the seek lead. Reposition once
+// for a large miss, then use the decoded frames to catch the moving target.
+// A null rate requests a seek. Paused rooms have a stationary target.
+export function replacementRate(delta, paused, repositioned) {
+  if (paused) return Math.abs(delta) > 0.04 ? null : 1;
+  if (!repositioned && Math.abs(delta) > 1) return null;
+  if (Math.abs(delta) <= 0.035) return 1;
+  if (Math.abs(delta) > 0.1) return delta < 0 ? 2 : 0.5;
+  return delta < 0 ? 1.2 : 0.8;
+}
+
 // Run the replacement silently until it can take over at the room's current
 // position. The active player still handles every room event during preparation.
 function alignReplacement(stream, surface, promote, fail) {
   const player = stream.ubu || stream.video;
   let starting = false;
   let firstTime;
+  let repositioned = false;
+  let previousTarget;
   function check() {
-    if (player.readyState < 2 || player.seeking || surface.seeking()) return;
-    if (surface.width() && !player.videoWidth) return;
     const paused = surface.paused();
     const target = stream.target();
     if (!Number.isFinite(target)) return;
+    if (paused || Math.abs(target - previousTarget) > 1) repositioned = false;
+    previousTarget = target;
+    if (player.readyState < 2 || player.seeking || surface.seeking()) return;
+    if (surface.width() && !player.videoWidth) return;
     const delta = player.currentTime - target;
     if (paused && !player.paused) {
       player.pause();
       firstTime = undefined;
     }
-    if (Math.abs(delta) > (paused ? 0.04 : 0.2)) {
+    const rate = replacementRate(delta, paused, repositioned);
+    if (rate === null) {
+      repositioned = !paused;
       player.currentTime = target + (paused ? 0 : 0.08);
       firstTime = undefined;
       return;
@@ -140,7 +157,6 @@ function alignReplacement(stream, surface, promote, fail) {
       // A decoded seek preview isn't evidence of a running decoder.
       firstTime ??= player.currentTime;
       if (player.currentTime - firstTime < 0.08) return;
-      const rate = delta > 0.035 ? 0.8 : delta < -0.035 ? 1.2 : 1;
       if (player.playbackRate !== rate) {
         player.playbackRate = rate;
         return;

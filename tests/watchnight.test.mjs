@@ -1069,6 +1069,30 @@ test('WN-06: near-EOF ended notification within 15s of metadata duration complet
   assert.equal(endedState.ending.next.title, 'Ep 2');
 });
 
+test('a slow replacement catches a moving room without seeking on every decoded frame', async () => {
+  const { replacementRate } = await import('../dist/public/player.js');
+  for (const latency of [0.45, 0.75, 1.25]) {
+    let delta = -2;
+    let seeks = 0;
+    for (let i = 0; i < 120; i++) {
+      const rate = replacementRate(delta, false, seeks > 0);
+      if (rate === 1) break;
+      if (rate === null) {
+        seeks++;
+        delta = 0.08 - latency;
+      } else {
+        delta += (rate - 1) * 0.025;
+      }
+    }
+    assert.equal(seeks, 1);
+    assert.ok(Math.abs(delta) <= 0.035);
+    assert.equal(replacementRate(delta, false, true), 1);
+  }
+  assert.ok(replacementRate(0.4, false, true) < 1);
+  assert.equal(replacementRate(-0.1, true, true), null);
+  assert.equal(replacementRate(0.03, true, false), 1);
+});
+
 test('WN-09 & WN-12: WatchPlayer deduplicates HLS part stream PUTs and restores subtitleStreamID=0 when turned off', async t => {
   const origFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = origFetch; });
