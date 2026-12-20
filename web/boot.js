@@ -1,10 +1,8 @@
-import { startup, helpSharePreference, rememberHelpShare } from './startup.js';
+import { startup, showHome, helpSharePreference, rememberHelpShare } from './startup.js';
 import { SUPPORTS_WEBCODECS, SUPPORTS_DIRECT, FILE_PLAYBACK_HINT, DIRECT_PLAYBACK_HINT } from './file-support.js';
 import { ubunym } from '/shared/ubumfa.mjs';
 
 const $ = id => document.getElementById(id);
-const DEFAULT_HEADING = 'Watch Plex together';
-const DEFAULT_PITCH = 'Pick a movie or show, drop a link in chat, and watch in sync.';
 
 function parseRoomCode(input) {
   const s = String(input || '').trim();
@@ -90,77 +88,77 @@ if (document.documentElement.dataset.signedIn) {
     return name;
   }
 
-  if (invitePrimary) {
-    invitePrimary.onclick = async () => {
-      const code = inviteCode || parseRoomCode(location.pathname);
-      if (!code) return;
-      const errEl = $('lobby-error');
-      if (errEl) errEl.hidden = true;
-      const name = chosenInviteName();
-      invitePrimary.disabled = true;
-      try {
-        const app = await loadApp();
-        if (!SUPPORTS_WEBCODECS) {
-          app.joinAsGuest({ code, name });
-        } else if (inviteFile?.shared && SUPPORTS_DIRECT) {
-          const contribute = Boolean(inviteContributeToggle?.checked);
-          rememberHelpShare(contribute);
-          app.joinAsGuest({ code, name, autoReceive: true, contribute });
-        } else {
-          invitePrimary.disabled = false;
-          app.openFileDialog({ code, media: inviteFile || null, presetName: name });
-        }
-      } catch (err) {
-        invitePrimary.disabled = false;
-        if (errEl) {
-          errEl.textContent = err?.message || 'Could not join room.';
-          errEl.hidden = false;
-        }
-      }
+  const copyInput = $('invite-copy-input');
+  const disclosure = $('invite-disclosure');
+  const ownCopyHint = 'You’ll need your own copy of the same cut to watch. Your file stays on this device.';
+
+  function renderFileChoices() {
+    const selected = copyInput.files[0];
+    const shared = inviteFile.shared && SUPPORTS_DIRECT;
+    $('invite-copy-summary').hidden = !selected;
+    $('invite-copy-name').textContent = selected?.name || '';
+    inviteContributeRow.hidden = !shared || Boolean(selected);
+    inviteUseCopy.hidden = !shared;
+    inviteUseCopy.textContent = selected ? 'Watch the shared video instead' : 'Use my own copy';
+    inviteWithout.hidden = !SUPPORTS_WEBCODECS || Boolean(shared);
+    invitePrimary.textContent = !SUPPORTS_WEBCODECS ? 'Join without watching'
+      : selected || shared ? 'Join & watch' : 'Choose my video file…';
+    disclosure.hidden = false;
+    if (!SUPPORTS_WEBCODECS) disclosure.textContent = FILE_PLAYBACK_HINT;
+    else if (selected) disclosure.textContent = 'Use the same cut. Your file stays on this device.';
+    else if (shared) disclosure.textContent = 'You’ll receive the video directly from other viewers. They may see your IP address.';
+    else disclosure.textContent = inviteFile.shared ? DIRECT_PLAYBACK_HINT : ownCopyHint;
+  }
+
+  function updateCopy() {
+    $('lobby-error').hidden = true;
+    renderFileChoices();
+  }
+
+  if (copyInput) {
+    copyInput.onchange = updateCopy;
+    $('invite-copy-change').onclick = () => copyInput.click();
+    inviteUseCopy.onclick = () => {
+      if (!copyInput.files.length) return copyInput.click();
+      copyInput.value = '';
+      updateCopy();
     };
   }
 
-  if (inviteUseCopy) {
-    inviteUseCopy.onclick = async () => {
-      const code = inviteCode || parseRoomCode(location.pathname);
-      if (!code) return;
-      const name = chosenInviteName();
-      try {
-        const app = await loadApp();
-        app.openFileDialog({ code, media: inviteFile || null, presetName: name });
-      } catch (err) {
-        const errEl = $('lobby-error');
-        if (errEl) {
-          errEl.textContent = err?.message || 'Could not load WatchNight.';
-          errEl.hidden = false;
-        }
-      }
-    };
+  async function joinFileRoom(watch) {
+    const code = inviteCode;
+    if (!code || !inviteFile) return;
+    const file = watch && copyInput.files[0];
+    const receive = Boolean(watch && !file && inviteFile.shared && SUPPORTS_DIRECT);
+    // Trigger the native picker in the click gesture, before importing the player.
+    if (watch && SUPPORTS_WEBCODECS && !file && !receive) return copyInput.click();
+    const error = $('lobby-error');
+    error.hidden = true;
+    invitePanel.inert = true;
+    try {
+      const app = await loadApp();
+      const copy = file ? await app.checkCopy(file, inviteFile) : null;
+      if ((file && !copy) || code !== parseRoomCode(location.pathname) || $('stage-lobby').hidden) return;
+      const contribute = receive && inviteContributeToggle.checked;
+      if (receive) rememberHelpShare(contribute);
+      app.joinAsGuest({ code, name: chosenInviteName(), copy, autoReceive: receive, contribute });
+      copyInput.value = '';
+      $('invite-copy-name').textContent = '';
+    } catch (err) {
+      error.textContent = err?.message || 'Could not join room.';
+      error.hidden = false;
+    } finally {
+      invitePanel.inert = false;
+    }
   }
-
-  if (inviteWithout) {
-    inviteWithout.onclick = async () => {
-      const code = inviteCode || parseRoomCode(location.pathname);
-      if (!code) return;
-      const name = chosenInviteName();
-      try {
-        const app = await loadApp();
-        app.joinAsGuest({ code, name, autoReceive: false, contribute: false });
-      } catch (err) {
-        const errEl = $('lobby-error');
-        if (errEl) {
-          errEl.textContent = err?.message || 'Could not join room.';
-          errEl.hidden = false;
-        }
-      }
-    };
-  }
+  if (invitePrimary) invitePrimary.onclick = () => joinFileRoom(true);
+  if (inviteWithout) inviteWithout.onclick = () => joinFileRoom(false);
 
   if ($('file-start')) $('file-start').onclick = async () => {
     try {
       const app = await loadApp();
-      const code = parseRoomCode(location.pathname);
-      app.openFileDialog({ code, media: code ? inviteFile : null });
+      const code = $('stage-lobby').dataset.invite ? parseRoomCode(location.pathname) : '';
+      app.openFileDialog({ code });
     } catch (err) {
       $('lobby-error').textContent = err.message;
       $('lobby-error').hidden = false;
@@ -177,21 +175,10 @@ if (document.documentElement.dataset.signedIn) {
   };
 
   function resetLobby(errorMessage = '') {
-    const heading = $('lobby-heading');
-    const pitch = $('lobby-pitch');
     const errEl = $('lobby-error');
     inviteFile = undefined;
     inviteCode = '';
-    $('stage-lobby')?.classList.remove('file-invite');
-    if (invitePanel) invitePanel.hidden = true;
-    if (pitch) pitch.hidden = false;
-    if ($('file-start')) {
-      $('file-start').hidden = !SUPPORTS_WEBCODECS;
-      $('file-start').className = 'quiet';
-      $('file-start').textContent = 'Watch a file together';
-    }
-    if (heading) heading.textContent = DEFAULT_HEADING;
-    if (pitch) pitch.textContent = DEFAULT_PITCH;
+    showHome();
     if (errEl) {
       errEl.textContent = errorMessage;
       errEl.hidden = !errorMessage;
@@ -228,7 +215,7 @@ if (document.documentElement.dataset.signedIn) {
       if (heading) heading.textContent = 'Join the watch party';
       inviteCode = code;
       inviteFile = file && { ...file, title };
-      $('stage-lobby')?.classList.toggle('file-invite', Boolean(file));
+      $('stage-lobby').dataset.invite = file ? 'file' : title ? 'plex' : 'empty';
 
       if (file && invitePanel) {
         if (pitch) pitch.hidden = true;
@@ -239,56 +226,32 @@ if (document.documentElement.dataset.signedIn) {
         }
         const titleEl = $('invite-file-title');
         const subEl = $('invite-file-sub');
-        const discEl = $('invite-disclosure');
         if (titleEl) titleEl.textContent = title || 'Watch together';
         const parts = [fmtDuration(file.duration)];
         if (file.shared?.size) parts.push(fmtSize(file.shared.size));
         if (file.shared?.by) parts.push(`Shared by ${file.shared.by}`);
         if (subEl) subEl.textContent = parts.filter(Boolean).join(' · ');
 
-        if (file.shared && SUPPORTS_DIRECT) {
-          if (invitePrimary) {
-            invitePrimary.textContent = 'Join & watch';
-            invitePrimary.disabled = false;
-          }
-          if (inviteContributeRow) inviteContributeRow.hidden = false;
-          if (inviteContributeToggle) inviteContributeToggle.checked = helpSharePreference();
-          if (discEl) {
-            discEl.textContent = file.shared.swarm
-              ? 'Direct peer-to-peer transfer within this room. Direct connections can reveal your IP address.'
-              : `Direct transfer from ${file.shared.by || 'the host'}’s browser. Direct connections can reveal your IP address.`;
-            discEl.hidden = false;
-          }
-          if (inviteUseCopy) inviteUseCopy.hidden = false;
-          if (inviteWithout) inviteWithout.hidden = true;
-        } else {
-          if (invitePrimary) {
-            invitePrimary.textContent = SUPPORTS_WEBCODECS ? 'Use my own copy' : 'Join as guest';
-            invitePrimary.disabled = false;
-          }
-          if (inviteContributeRow) inviteContributeRow.hidden = true;
-          if (discEl) {
-            discEl.textContent = !SUPPORTS_WEBCODECS ? FILE_PLAYBACK_HINT : file.shared ? DIRECT_PLAYBACK_HINT : '';
-            discEl.hidden = !discEl.textContent;
-          }
-          if (inviteUseCopy) inviteUseCopy.hidden = true;
-          if (inviteWithout) inviteWithout.hidden = !SUPPORTS_WEBCODECS;
-        }
+        inviteContributeToggle.checked = helpSharePreference();
+        copyInput.value = '';
+        renderFileChoices();
       } else {
-        if (invitePanel) invitePanel.hidden = true;
-        if (pitch) pitch.hidden = false;
-        if ($('file-start')) {
-          $('file-start').hidden = false;
-          $('file-start').className = 'quiet';
-          $('file-start').textContent = 'Join as guest';
-        }
+        invitePanel.hidden = true;
+        $('plex-signin-btn').after($('file-start'));
+        $('file-start').hidden = false;
+        $('file-start-label').textContent = title ? 'Join without watching' : 'Join as guest';
+        $('plex-signin-label').textContent = title ? 'Sign in with Plex to watch' : 'Sign in with Plex';
         const people = viewerCount === 1 ? '1 viewer' : viewerCount + ' viewers';
-        if (pitch) {
-          pitch.textContent = `${title ? title + ' · ' : ''}${people} in the room. Sign in with Plex to watch or join as a guest.`;
-        }
+        heading.textContent = title || 'Join the watch party';
+        pitch.hidden = false;
+        pitch.textContent = (title ? 'Plex · ' : '') + people + ' in the room';
       }
     } catch {
-      // Leave default lobby copy if preview fetch fails.
+      if (seq !== previewSeq || appPromise) return;
+      $('stage-lobby').dataset.invite = 'empty';
+      $('lobby-pitch').textContent = 'Could not preview the room. You can still try to join.';
+      $('plex-signin-btn').after($('file-start'));
+      $('file-start-label').textContent = 'Join as guest';
     }
   }
 

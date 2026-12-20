@@ -648,6 +648,7 @@ export class RoomDurableObject extends DurableObject {
       readinessVersion: room.readinessVersion,
       startAt: room.startAt,
       pauseAt: room.pauseAt,
+      beforeStart: Boolean(room.initialGate && room.manualPaused && position === 0 && !room.bufferingViewerId),
       waitingForReady,
       readiness,
       allHosts: this.allHosts,
@@ -698,6 +699,8 @@ export class RoomDurableObject extends DurableObject {
         guest: Boolean(v.actor?.guest),
         role: Policy.role(room, v.userId),
         ready: Boolean(v.ready && v.version === room.mediaVersion),
+        spectating: Boolean(room.media && (v.readinessBypassedVersion === room.mediaVersion ||
+          (!room.media.fileId && v.actor?.guest))),
         connected: v.connected !== false,
         contributing: this.isContributing(v.viewerId),
       })),

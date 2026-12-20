@@ -27,10 +27,20 @@
     align-self: center;
     color: var(--muted);
   }
-  .file-invite #file-home {
+  [data-invite] #file-home {
+    margin-top: var(--space-12);
+    font-size: 13px;
     display: block;
   }
-  .file-invite :is(#join-form, #plex-signin-btn, #lobby-details, #file-start),
+  [data-invite='file'] #file-home {
+    margin-top: 0;
+  }
+  .wn-source-icon, .wn-source-next, .wn-source-info small,
+  .wn-stage-lobby:not([data-invite='plex']) #plex-requirement,
+  [data-invite] :is(#join-form, .wn-join-label, .wn-lobby-uburoom),
+  [data-invite='pending'] .wn-source,
+  [data-invite='file'] .wn-source,
+  .wn-signed-in-lobby :is(.wn-join-label, .wn-lobby-uburoom),
   #stage:has(#file-copy:not([hidden])) :is(#title, #viewers, #ready-status) {
     display: none;
   }
@@ -96,8 +106,9 @@
     min-height: 44px;
   }
   .wn-invite-disclosure {
-    margin: calc(var(--space-6) * -1) 0 0;
-    text-align: center;
+    margin: 0;
+    font-size: 13px;
+    text-align: left;
     line-height: 1.4;
   }
   .wn-invite-secondary-row {
@@ -229,7 +240,7 @@
     margin-right: var(--space-8);
     cursor: pointer;
   }
-  #file-form, #file-fields, #file-form label {
+  #file-form, #file-fields, #file-form label:not(.wn-share-toggle-head) {
     display: grid;
     gap: var(--space-12);
     min-width: 0;
@@ -251,25 +262,24 @@
   #file-form label {
     gap: var(--space-6);
   }
-  #file-form input {
+  #file-form input[type=text] {
     width: 100%;
     min-width: 0;
   }
   #file-form :is(h2, p) {
     margin: 0;
   }
-  html:not([data-signed-in='true']) .wn-join-row {
-    flex-basis: 100%;
-    max-width: 350px;
+  #file-form h2 {
+    font-size: var(--font-size-20);
+  }
+  #file-share-hint {
+    font-size: 13px;
+    line-height: 1.45;
   }
   html:not([data-signed-in='true']) #create-room-btn {
     display: none;
   }
 
-  html[data-signed-in='true'] #stage-lobby .wn-lobby-details,
-  .wn-about-btn[hidden] {
-    display: none;
-  }
   #account {
     anchor-name: --watchnight-header;
   }
@@ -296,10 +306,6 @@
   .wn-about-popup h2 {
     margin: 0 0 var(--space-8);
     font-size: var(--font-size-16);
-  }
-  .wn-lobby-details {
-    display: grid;
-    gap: var(--space-16);
   }
 
   .wn-brand {
@@ -507,50 +513,52 @@
     height: var(--space-18);
     display: block;
   }
-  .wn-lobby-point a {
-    color: var(--accent-text);
-    text-decoration: underline;
-    text-underline-offset: var(--space-2);
-  }
   .wn-lobby-uburoom {
-    display: grid;
-    grid-template-columns: var(--space-18) minmax(0, 1fr);
-    gap: var(--space-10);
-    align-items: start;
-    margin-top: var(--space-2);
-    padding: var(--space-10) var(--space-12);
-    border-radius: var(--radius-10);
-    background: color-mix(in srgb, var(--elevated) 65%, transparent);
-    border: var(--space-1) solid var(--border);
-    font-size: var(--font-size-12);
-    line-height: 1.45;
+    display: flex;
+    justify-content: center;
+    width: 100%;
+    padding: var(--space-18) var(--wn-lobby-inline-padding, var(--space-24));
+    margin-top: 26px;
+    border-radius: 0 0 var(--radius-16) var(--radius-16);
+    border-top: 1px solid color-mix(in srgb, var(--orange) 20%, var(--border));
+    background: linear-gradient(105deg, color-mix(in srgb, var(--orange) 9%, var(--card)),
+      color-mix(in srgb, var(--pink) 6%, var(--card)));
     color: var(--muted);
+    text-decoration: none;
+    line-height: 1.4;
+  }
+  .wn-promo-inner {
+    display: flex;
+    align-items: center;
+    gap: var(--space-12);
+    width: 100%;
+    max-width: 430px;
   }
   .wn-lobby-uburoom-mark {
-    width: var(--space-18);
+    flex: none;
+    width: var(--space-28);
     height: auto;
-    aspect-ratio: 298.99 / 249.1061;
-    display: block;
     color: var(--text);
-    margin-top: var(--space-2);
   }
-  .wn-lobby-uburoom p {
-    margin: 0;
+  .wn-promo-copy {
+    flex: 1;
+    display: grid;
+    gap: var(--space-3);
+    font-size: 13px;
+    text-wrap: balance;
   }
-  .wn-lobby-uburoom strong {
+  .wn-promo-copy strong {
     color: var(--text);
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 750;
   }
-  .wn-lobby-uburoom a {
-    color: var(--text);
-    font-weight: 600;
+  .wn-promo-inner > [data-ubu-icon] {
+    width: var(--space-16);
+    height: var(--space-16);
+  }
+  .wn-lobby-uburoom:hover strong {
     text-decoration: underline;
-    text-decoration-color: var(--muted);
-    text-underline-offset: var(--space-2);
-  }
-  .wn-lobby-uburoom a:hover {
-    color: var(--accent-text);
-    text-decoration-color: currentColor;
+    text-underline-offset: var(--space-3);
   }
 
   span.room-viewer-count {
@@ -643,6 +651,18 @@
     height: 16px;
     flex: none;
   }
+  #options-panel #copy-invite {
+    background: var(--primary);
+    color: var(--on-primary);
+  }
+  #options-panel #copy-invite:hover {
+    background: var(--primary-hover);
+  }
+  #options-panel .wn-more-invites {
+    width: var(--space-36);
+    min-width: var(--space-36);
+    padding: var(--space-6);
+  }
   .wn-room-menu-btn {
     min-width: 36px;
     min-height: 36px;
@@ -672,6 +692,10 @@
   }
   .wn-ready-dot.is-ready {
     background: var(--success);
+  }
+
+  .wn-ready-dot.is-spectator {
+    background: var(--muted);
   }
 
   .room-tools-menu.wn-menu {
@@ -871,6 +895,47 @@
     }
   }
 
+  /* The room count yields to the one-click invite on narrow panels. */
+  #options-panel { container-type: inline-size; }
+  @container (max-width: 370px) {
+    .watch-panel-header:has(#copy-invite:not([hidden])) .room-viewer-count { display: none; }
+  }
+  @container (max-width: 295px) {
+    .watch-panel-header:has(#copy-invite:not([hidden])) .watch-panel-heading { font-size: var(--font-size-18, 18px); }
+    #copy-invite { padding-inline: var(--space-8); font-size: var(--font-size-12); }
+  }
+  .stage:not(.settings-open, .drawer-open, .remote-open) #join-playback.wn-first-play:enabled {
+    opacity: 1;
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-8);
+    background: var(--primary);
+    border: 0;
+    color: var(--on-primary);
+    font-size: var(--font-size-16);
+    width: auto;
+    height: 48px;
+    padding-inline: var(--space-22);
+    border-radius: var(--radius-12);
+  }
+  #join-playback.wn-first-play svg {
+    width: var(--space-18);
+    height: var(--space-18);
+  }
+  #stage #viewers {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #stage:has(.wn-first-play) #viewers {
+    color: var(--chrome-text);
+    font-size: var(--font-size-14);
+  }
+  #stage:has(.wn-first-play) .title-bar {
+    opacity: 1;
+  }
   /* The public lobby is not a room. Use the existing state flags on first paint
      and let the normal room layout take over once a session starts. */
   html:not([data-signed-in='true']) body.outside-room #app {
@@ -896,7 +961,79 @@
     text-wrap: balance;
   }
   html:not([data-signed-in='true']) body.outside-room .wn-lobby-actions {
-    justify-content: center;
+    flex-direction: column;
+    margin-top: var(--space-10);
+  }
+  html:not([data-signed-in='true']) .wn-join-row {
+    flex: none;
+    width: 100%;
+  }
+  .wn-join-label {
+    border-top: 1px solid var(--border);
+    padding-top: var(--space-20);
+    margin: var(--space-12) 0 var(--space-2);
+    font-weight: 650;
+    font-size: 15px;
+  }
+  #stage-lobby[data-invite='file'] .wn-lobby-actions { margin-top: 0; }
+  html:not([data-signed-in='true']) #join-form button {
+    padding-inline: var(--space-22);
+    min-height: var(--space-44);
+  }
+  #stage-lobby[data-invite] .wn-source {
+    min-height: var(--space-44);
+  }
+  html:not([data-signed-in='true']) body.outside-room #stage-lobby:not([data-invite]) {
+    padding-inline: 0;
+    padding-bottom: 0;
+  }
+  html:not([data-signed-in='true']) #stage-lobby:not([data-invite]) .wn-lobby-inner {
+    max-width: min(430px, 100% - 2 * var(--wn-lobby-inline-padding, var(--space-24)));
+    gap: var(--space-12);
+  }
+  html:not([data-signed-in='true']) #stage-lobby:not([data-invite]) .wn-source {
+    display: flex;
+    align-items: center;
+    gap: var(--space-14);
+    padding: var(--space-16);
+    background: var(--elevated);
+    color: var(--text);
+    border: 1px solid var(--border);
+    text-align: left;
+    white-space: normal;
+  }
+  html:not([data-signed-in='true']) #stage-lobby:not([data-invite]) .wn-source:hover {
+    background: var(--hover);
+  }
+  html:not([data-signed-in='true']) .wn-stage-lobby:not([data-invite]) .wn-source-info {
+    display: grid;
+    gap: var(--space-3);
+    flex: 1;
+    font-size: var(--font-size-16);
+    font-weight: 700;
+  }
+  html:not([data-signed-in='true']) .wn-stage-lobby:not([data-invite]) .wn-source-info small {
+    display: block;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.35;
+    color: var(--muted);
+  }
+  html:not([data-signed-in='true']) .wn-stage-lobby:not([data-invite]) :is(.wn-source-icon, .wn-source-next) {
+    display: flex;
+  }
+  .wn-source-icon svg, .wn-stage-lobby:not([data-invite]) .wn-plex-img {
+    width: var(--space-24);
+    height: var(--space-24);
+    color: var(--orange);
+  }
+  .wn-source-next svg {
+    width: var(--space-16);
+    height: var(--space-16);
+    color: var(--muted);
+  }
+  #lobby-heading {
+    overflow-wrap: anywhere;
   }
   html:not([data-signed-in='true']) body.outside-room .wn-signin-btn {
     min-height: 44px;
@@ -1002,17 +1139,23 @@
       }
     }
   }
+  @media (max-width: 370px) {
+    html:not([data-signed-in='true']) #github-link,
+    .wn-promo-inner > [data-ubu-icon] {
+      display: none;
+    }
+  }
   @media (max-width: 359px) {
     html:not([data-signed-in='true']) body.outside-room {
       --wn-lobby-inline-padding: var(--space-12);
     }
-    html:not([data-signed-in='true']) body.outside-room .wn-brand {
+    html:not([data-signed-in='true']) .wn-brand {
       gap: var(--space-5);
     }
-    html:not([data-signed-in='true']) body.outside-room .wn-brand-title {
+    html:not([data-signed-in='true']) .wn-brand-title {
       font-size: var(--font-size-18);
     }
-    html:not([data-signed-in='true']) body.outside-room .wn-uburoom-wordmark {
+    html:not([data-signed-in='true']) .wn-uburoom-wordmark {
       height: var(--space-16);
     }
   }

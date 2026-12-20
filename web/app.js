@@ -22,7 +22,7 @@ import { createRoomClient } from './room.js';
 import { panelFor, appendAction } from '/watch-menu.js';
 import { mountUploads, renderTransferSpeeds, renderFileStatus, receiverHint, codecMessage, showCodecError } from '/watch-direct-ui.js';
 import { formatBytes, formatSpeed, formatUploadLimit, mountDirect } from './direct.js';
-import { startup, helpSharePreference, rememberHelpShare } from './startup.js';
+import { startup, showHome, helpSharePreference, rememberHelpShare } from './startup.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PREFS_KEY = 'watchnight.playerPrefs';
@@ -127,14 +127,17 @@ $('media-symbol').replaceChildren(icon(document, 'clapperboard'));
 $('room-symbol').replaceChildren(icon(document, 'armchair-2'));
 $('lobby-room-symbol').replaceChildren(icon(document, 'armchair-2'));
 setBtn($('library-top'), 'arrow-bar-to-up', 'Back to top');
-{
-  const inv = $('room-invite');
-  if (inv) {
-    const lbl = document.createElement('span');
-    lbl.textContent = 'Invite';
-    inv.replaceChildren(lbl, icon(document, 'external-link'));
-  }
+const inviteButton = $('room-invite');
+const copyInvite = $('copy-invite');
+function showInviteActions(solo) {
+  if (copyInvite.hidden === !solo && inviteButton.hasChildNodes()) return;
+  copyInvite.hidden = !solo;
+  inviteButton.classList.toggle('wn-more-invites', solo);
+  inviteButton.setAttribute('aria-label', solo ? 'More invite options' : 'Invite');
+  if (solo) inviteButton.replaceChildren(icon(document, 'chevron-down'));
+  else inviteButton.replaceChildren('Invite', icon(document, 'external-link'));
 }
+showInviteActions(false);
 setBtn($('room-menu-btn'), 'dots');
 setBtn($('room-share-dismiss'), 'close');
 setBtn($('room-share-copy'), 'copy', 'Copy');
@@ -142,9 +145,6 @@ setBtn($('room-share-personal'), 'share');
 setBtn($('section-tab-room'), 'armchair-2', 'Room');
 setBtn($('section-tab-queue'), 'queue-cards', 'Queue');
 setBtn($('section-tab-media'), 'clapperboard', 'Media');
-$('lobby-icon-stream').replaceChildren(icon(document, 'clapperboard'));
-$('lobby-icon-friends').replaceChildren(icon(document, 'users'));
-$('lobby-icon-privacy').replaceChildren(icon(document, 'lock'));
 
 const prefs = loadPrefs();
 let auth = getStoredAuth();
@@ -782,7 +782,7 @@ $('subtitle-offset-reset').onclick = () => setSubtitleOffset(0);
 $('subtitle-offset').onchange = e => setSubtitleOffset(Number(e.target.value));
 
 // Only the File object in this tab is used for playback. Never serialize it.
-async function checkCopy(file, media, signal) {
+export async function checkCopy(file, media, signal) {
   if (!SUPPORTS_WEBCODECS) throw new Error(FILE_PLAYBACK_HINT);
   const probe = await probeLocalFile(file, { signal });
   if (!probe.webCodecsSupported) throw new Error('This browser cannot decode that video. Choose another copy.');
@@ -1118,7 +1118,8 @@ function renderTransport() {
   if (contribRow) contribRow.hidden = true;
   copyBtn.hidden = !needsCopy || !SUPPORTS_WEBCODECS;
   copyBtn.className = 'primary';
-  $('empty-share').hidden = Boolean(needsCopy && (activeInfo?.role === 'offered' || activeInfo?.role === 'receiver'));
+  $('spectator-signin').hidden = !spectator;
+  $('empty-share').hidden = spectator || Boolean(needsCopy && (activeInfo?.role === 'offered' || activeInfo?.role === 'receiver'));
 
   if (unsupported) {
     $('empty-share').hidden = true;
@@ -1146,7 +1147,7 @@ function renderTransport() {
     }
   } else {
     $('empty-hint').textContent = spectator
-      ? 'This title requires Plex. Leave the room and sign in to watch.'
+      ? 'You’ll need access to this title on Plex to play it.'
       : auth.user ? 'Pick a movie or episode from Media below to start watching together.' : 'Waiting for a movie.';
   }
   $('empty-browse').hidden = waiting || !auth.user;
@@ -1170,7 +1171,10 @@ function renderTransport() {
   const timedOut = Boolean(st?.readiness?.timedOut);
   $('join-playback').hidden = !hasMedia || (!blocked && !canPlay);
   $('join-playback').disabled = !blocked && (!canPlay || (Boolean(st?.waitingForReady) && !timedOut));
-  setBtn($('join-playback'), blocked || paused ? 'play' : 'pause');
+  const beforePlay = Boolean(hasMedia && paused && st.beforeStart && !waiting && !blocked && !mediaError);
+  const firstPlay = beforePlay && canPlay;
+  $('join-playback').classList.toggle('wn-first-play', firstPlay);
+  setBtn($('join-playback'), blocked || paused ? 'play' : 'pause', firstPlay ? 'Play' : '');
   $('join-playback').title = $('join-playback').ariaLabel = blocked ? 'Join playback' : paused ? 'Play' : 'Pause';
   $('player-volume').value = String(prefs.volume);
   setBtn($('player-mute'), volumeName(prefs.volume, prefs.muted));
@@ -1178,8 +1182,17 @@ function renderTransport() {
   if (hasMedia) {
     $('title').textContent = st.media.title || 'Watch together';
     $('details').textContent = st.media.subtitle || '';
-    const count = st.viewers?.length || 0;
-    $('viewers').textContent = count === 1 ? '1 watching' : `${count} watching`;
+    const watching = st.viewers.filter(v => v.connected && !v.spectating);
+    let status = `${watching.length} watching`;
+    if (beforePlay) {
+      const loading = watching.filter(v => !v.ready);
+      status = `${watching.length - loading.length} of ${watching.length} ready`;
+      if (!watching.length) status = 'Preparing video…';
+      else if (loading.length) status += ' · Waiting for ' + loading.map(v => v.name).join(', ');
+      else if (st.viewers.length === 1) status = 'Just you so far';
+      else if (!canPlay) status += ' · Waiting for the host';
+    }
+    if ($('viewers').textContent !== status) $('viewers').textContent = status;
     const blockers = (st.readiness?.blockers || []).filter(Boolean);
     const blockerNames = blockers.join(', ');
     if (unsupported) $('ready-status').textContent = '';
@@ -1259,6 +1272,7 @@ function renderOutsideRoomPanels() {
   if (currentRoomId) return;
   const signedIn = Boolean(auth.token && auth.user);
   $('room-people-open').textContent = '';
+  showInviteActions(false);
   $('room-invite').disabled = true;
   $('room-menu-btn').disabled = true;
   const roster = $('room-participants');
@@ -1282,6 +1296,7 @@ function renderRoomState(st) {
   $('room-invite').disabled = false;
   $('room-menu-btn').disabled = false;
   const viewers = st.viewers || [];
+  showInviteActions(st.you.isCreator && viewers.length === 1);
   $('room-people-open').textContent = viewers.length === 1 ? '1 viewer' : `${viewers.length} viewers`;
 
   renderRoster(st);
@@ -1293,6 +1308,16 @@ function renderRoomState(st) {
 
 function renderRosterSpeeds(st) {
   renderTransferSpeeds(direct, st, $('room-participants'), 'viewerId');
+}
+
+function updateReadyDot(dot, viewer, media) {
+  const ready = !viewer.spectating && (viewer.ready || !media);
+  const status = viewer.spectating ? 'Not watching' : ready ? 'Ready' : 'Loading';
+  if (dot.title === status) return;
+  dot.title = status;
+  dot.setAttribute('aria-label', status);
+  dot.classList.toggle('is-ready', ready);
+  dot.classList.toggle('is-spectator', viewer.spectating);
 }
 
 function renderRoster(st) {
@@ -1308,14 +1333,11 @@ function renderRoster(st) {
   const existing = new Map([...roster.children].map(row => [row.dataset.viewer, row]));
   const vNodes = viewers.map(v => {
     const old = existing.get(v.viewerId);
-    const ready = Boolean(v.ready || !st.media);
     const canKick = Boolean(isCreator && v.userId !== st.you.userId);
     const signature = JSON.stringify([v.name, v.guest, v.role, v.userId, st.you.userId, canKick]);
     if (old?.dataset.signature === signature) {
       existing.delete(v.viewerId);
-      const dot = old.querySelector('.wn-ready-dot');
-      dot.classList.toggle('is-ready', ready);
-      dot.title = ready ? 'Ready' : 'Loading';
+      updateReadyDot(old.querySelector('.wn-ready-dot'), v, st.media);
       return old;
     }
     const row = document.createElement('div');
@@ -1342,8 +1364,9 @@ function renderRoster(st) {
     const readyCell = document.createElement('span');
     readyCell.className = 'room-roster-sync-quality';
     const dot = document.createElement('span');
-    dot.className = `wn-ready-dot${ready ? ' is-ready' : ''}`;
-    dot.title = ready ? 'Ready' : 'Loading';
+    dot.className = 'wn-ready-dot';
+    dot.setAttribute('role', 'img');
+    updateReadyDot(dot, v, st.media);
     readyCell.append(dot);
 
     row.append(roleCell, nameCell, readyCell);
@@ -1811,29 +1834,12 @@ function updateAuthUI() {
   const lobby = $('stage-lobby');
   if (signedIn && lobby.parentElement !== $('signed-in-lobby')) $('signed-in-lobby').append(lobby);
   if (!signedIn && lobby.parentElement !== $('stage')) $('ubuplayer-canvas').after(lobby);
-  const about = $('about-popup');
-  const details = $('lobby-details');
-  if (!signedIn && about.matches(':popover-open')) about.hidePopover();
-  const detailsParent = signedIn ? about : $('lobby-error').parentElement;
-  if (details.parentElement !== detailsParent) detailsParent.append(details);
-  $('about-btn').hidden = !signedIn;
   $('account-pill').hidden = !signedIn;
   $('account-name').textContent = auth.user?.name || '';
   $('plex-signin-btn').hidden = signedIn;
   $('create-room-btn').hidden = !signedIn;
-  const invitePanel = $('invite-join-panel');
-  if (invitePanel) invitePanel.hidden = true;
-  const pitch = $('lobby-pitch');
-  if (pitch) pitch.hidden = false;
-  lobby.classList.remove('file-invite');
-  $('file-start').hidden = !SUPPORTS_WEBCODECS;
-  $('file-start').className = 'quiet';
-  $('file-start').textContent = 'Watch a file together';
+  showHome(signedIn);
   $('library-content').hidden = !signedIn;
-  $('lobby-heading').textContent = 'Watch Plex together';
-  $('lobby-pitch').textContent = signedIn
-    ? 'Play something from Media to start a room.'
-    : 'Pick a movie or show, drop a link in chat, and watch in sync.';
   if (!currentRoomId) {
     applySectionTab(activeSection);
     renderOutsideRoomPanels();
@@ -1927,6 +1933,7 @@ function enterRoom(roomId, { push = true, copy = null, autoReceive = false, cont
   document.body.classList.remove('outside-room');
   applySectionTab(activeSection);
   $('stage-lobby').hidden = true;
+  showInviteActions(false);
   $('empty-stage').hidden = false;
   $('room-invite').disabled = false;
   $('room-menu-btn').disabled = false;
@@ -2175,22 +2182,26 @@ export async function startSignIn(preOpenedPopup) {
   const popup = preOpenedPopup !== undefined
     ? preOpenedPopup
     : window.open('about:blank', 'watchnight-plex-auth', 'width=520,height=680');
-  $('plex-signin-btn').disabled = true;
+  const fromRoom = currentRoomId;
+  $('plex-signin-btn').disabled = $('spectator-signin').disabled = true;
   try {
     auth = await signInWithPlex({ popup });
     updateAuthUI();
     void initPlexServers();
     const inviteCode = parseRoomCode(location.pathname);
-    if (inviteCode) enterRoom(inviteCode, { push: false });
+    if (inviteCode && (!fromRoom || currentRoomId === fromRoom)) enterRoom(inviteCode, { push: false });
   } catch (err) {
     try { popup?.close(); } catch {}
-    $('lobby-error').textContent = err.message;
-    $('lobby-error').hidden = false;
+    if (currentRoomId) showRoomStatus(err.message);
+    else {
+      $('lobby-error').textContent = err.message;
+      $('lobby-error').hidden = false;
+    }
   } finally {
-    $('plex-signin-btn').disabled = false;
+    $('plex-signin-btn').disabled = $('spectator-signin').disabled = false;
   }
 }
-$('plex-signin-btn').onclick = () => void startSignIn();
+$('plex-signin-btn').onclick = $('spectator-signin').onclick = () => void startSignIn();
 $('signout-btn').onclick = () => {
   discovery.abort();
   discovery = new AbortController();
@@ -2221,8 +2232,10 @@ $('movie-file').onchange = () => {
     $('file-selected-size').textContent = file ? formatBytes(file.size) : '';
   }
   if (pickBtn) pickBtn.hidden = Boolean(file);
-  if (name && !$('movie-label').hidden) {
-    $('movie-title').value = name.replace(/\.[^.]+$/, '').slice(0, 180);
+  const title = $('movie-title');
+  $('movie-label').hidden = !file || fileDialogMode === 'copy';
+  if (!$('movie-label').hidden && (!title.value.trim() || title.value === title.defaultValue)) {
+    title.defaultValue = title.value = name.replace(/\.[^.]+$/, '').slice(0, 180);
   }
 };
 
@@ -2230,7 +2243,7 @@ let fileDialogMode = 'create';
 function updateFileShareHint() {
   const on = !$('file-share-row').hidden && $('file-share-toggle').checked;
   $('file-share-hint').textContent = on
-    ? 'People in this room can download and share pieces of this file with each other. Direct connections can reveal your IP address.'
+    ? 'Viewers can download this video and send parts to others in the room. They may see your IP address.'
     : 'Stays on this device. Others will need their own copy.';
   if (fileDialogMode === 'create') $('file-submit').textContent = on ? 'Create & share' : 'Create room';
   else if (fileDialogMode === 'add') $('file-submit').textContent = on ? 'Add & share' : 'Add file';
@@ -2276,18 +2289,19 @@ function bindCopy(copy) {
   }
 }
 
-export function joinAsGuest({ code, name, autoReceive = false, contribute = false } = {}) {
+export function joinAsGuest({ code, name, copy = null, autoReceive = false, contribute = false } = {}) {
   if (!code) return;
   guestName = (name || '').trim() || ubunym().fullName;
   try { localStorage.setItem('watchnight.guest.name', guestName); } catch {}
   watchPlayer.unlockAudio();
-  enterRoom(code, { autoReceive: Boolean(autoReceive), contribute: Boolean(contribute) });
+  enterRoom(code, { copy, autoReceive: Boolean(autoReceive), contribute: Boolean(contribute) });
 }
 
-export function openFileDialog({ code = '', media = null, inRoom = false, presetName = '' } = {}) {
+export function openFileDialog({ code = '', media = null, inRoom = false } = {}) {
   if (!SUPPORTS_WEBCODECS && !code) return showRoomStatus(FILE_PLAYBACK_HINT);
   const dialog = $('file-dialog');
   const form = $('file-form');
+  $('movie-title').defaultValue = '';
   form.reset();
   const client = roomClient;
   const st = client?.getState();
@@ -2298,19 +2312,17 @@ export function openFileDialog({ code = '', media = null, inRoom = false, preset
   $('file-heading').textContent = media?.title || (inRoom ? 'Add file' : code ? 'Join as guest' : 'Watch a file together');
   $('guest-label').hidden = inRoom || Boolean(auth.user);
   if (!$('guest-label').hidden) {
-    let saved = presetName.trim();
-    if (!saved) {
-      try { saved = localStorage.getItem('watchnight.guest.name')?.trim() || ''; } catch {}
-    }
+    let saved = '';
+    try { saved = localStorage.getItem('watchnight.guest.name')?.trim() || ''; } catch {}
     // Earlier clients saved the placeholder even when no name was chosen.
     guestInput.value = saved && saved !== 'Guest' ? saved : ubunym().fullName;
   }
-  $('file-fields').hidden = !SUPPORTS_WEBCODECS || Boolean(code && !media);
-  $('file-label').textContent = code ? 'Your copy (optional)' : media ? 'Your copy' : 'Video file';
-  $('file-pick-btn').textContent = code ? 'Choose your copy…' : media ? 'Choose your copy…' : 'Choose video file…';
+  $('file-fields').hidden = !SUPPORTS_WEBCODECS || Boolean(code);
+  $('file-label').textContent = media ? 'Your copy' : 'Video file';
+  $('file-pick-btn').textContent = media ? 'Choose your copy…' : 'Choose video file…';
   $('file-pick-btn').hidden = false;
   $('movie-file').required = !code;
-  $('movie-label').hidden = Boolean(code || media);
+  $('movie-label').hidden = true;
   $('file-selected-summary').hidden = true;
   fileDialogMode = inRoom ? (media ? 'copy' : 'add') : code ? 'join' : 'create';
   $('file-share-row').hidden = !canShareInDialog;
@@ -2406,17 +2418,24 @@ $('room-reconnect').onclick = () => roomClient?.reconnect();
 $('empty-browse').onclick = focusLibrary;
 $('library-top').onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
 
-for (const trigger of [$('room-invite'), $('empty-share')]) {
+async function copyRoomLink(trigger) {
+  const roomId = currentRoomId;
+  if (!roomId) return;
+  try {
+    await navigator.clipboard.writeText(`${location.origin}/r/${roomId}`);
+    if (currentRoomId === roomId) uburoomPopover.show(trigger, { text: 'Invite link copied.', state: 'success' });
+  } catch {
+    if (currentRoomId === roomId) void shareDialog.open(roomId, trigger);
+  }
+}
+copyInvite.onclick = () => void copyRoomLink(copyInvite);
+
+for (const trigger of [inviteButton, $('empty-share')]) {
   roomMenu(trigger, 'Invite to room', panel => {
     const url = `${location.origin}/r/${currentRoomId}`;
-    appendAction(panel, 'Copy invite link', 'copy', async () => {
-      try {
-        await navigator.clipboard.writeText(url);
-        uburoomPopover.show(trigger, { text: 'Invite link copied.', state: 'success' });
-      } catch {
-        void shareDialog.open(currentRoomId, trigger);
-      }
-    });
+    if (trigger !== inviteButton || copyInvite.hidden) {
+      appendAction(panel, 'Copy invite link', 'copy', () => copyRoomLink(trigger));
+    }
     if (navigator.share) appendAction(panel, 'Share…', 'share', () =>
       navigator.share({ title: 'WatchNight', url }).catch(() => {}));
     appendAction(panel, 'Link & QR code…', 'external-link', () => shareDialog.open(currentRoomId, trigger));

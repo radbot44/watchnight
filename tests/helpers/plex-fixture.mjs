@@ -38,9 +38,11 @@ function generateMedia() {
   }
 }
 
-function instrumentViewer({ id, original }) {
-  localStorage.setItem('watchnight.plex.token', 'fixture-' + id);
-  localStorage.setItem('watchnight.plex.user', JSON.stringify({ name: 'Viewer ' + id, id }));
+function instrumentViewer({ id, original, guest }) {
+  if (!guest) {
+    localStorage.setItem('watchnight.plex.token', 'fixture-' + id);
+    localStorage.setItem('watchnight.plex.user', JSON.stringify({ name: 'Viewer ' + id, id }));
+  }
   localStorage.setItem('watchnight.playerPrefs', JSON.stringify({ useUbuPlayer: original }));
   const probe = window.plexProbe = {};
   // Observe the existing room connection to cue the test movie via a normal command.
@@ -84,7 +86,7 @@ function instrumentViewer({ id, original }) {
   });
 }
 
-async function joinViewer(page, origin, room, id, original) {
+export async function joinViewer(page, origin, room, id, original, guest = false) {
   const plan = { manifests: [], partAudio: [], stopResponses: [], stops: [] };
   const mp4 = files.get('file.mp4');
   const part = {
@@ -94,10 +96,19 @@ async function joinViewer(page, origin, room, id, original) {
     })),
   };
   const movie = { ...item, duration: item.durationMs, Media: [{ videoCodec: 'h264', container: 'mp4', Part: [part] }] };
-  await page.addInitScript(instrumentViewer, { id, original });
+  await page.addInitScript(instrumentViewer, { id, original, guest });
+  if (guest) {
+    await page.context().route('https://app.plex.tv/**', route => route.fulfill({ body: 'Fixture sign-in' }));
+  }
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (guest && url.hostname === 'plex.tv' && !path.endsWith('/resources')) {
+      const json = path.endsWith('/pins') ? { id: 1, code: 'test' }
+        : path.endsWith('/pins/1') ? { authToken: 'fixture-' + id }
+        : { id, username: 'Viewer ' + id };
+      return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json });
+    }
     if (url.hostname === 'plex.tv' && path.endsWith('/resources')) {
       return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: [{
         name: 'Fixture', clientIdentifier: item.originMachineId, provides: 'server', accessToken: 'local-' + id,
@@ -143,7 +154,7 @@ async function joinViewer(page, origin, room, id, original) {
     return route.fulfill({ json: { MediaContainer: { size: 1, totalSize: 1, Metadata: [movie] } } });
   });
   await page.goto(room);
-  await page.waitForFunction(() => window.plexProbe.state?.you);
+  if (!guest) await page.waitForFunction(() => window.plexProbe.state?.you);
   return plan;
 }
 
