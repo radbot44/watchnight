@@ -296,6 +296,82 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.waitForSelector('html[data-theme="dark"] .wn-to-light');
   });
 
+  test(engine + ' lets touch users choose a file first and replace suggested names and titles', {
+    skip: SKIP_REASON, timeout: 45000,
+  }, async t => {
+    const browser = engine === 'Chromium' ? chrom : ff;
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: engine === 'Chromium',
+    });
+    t.after(() => ctx.close());
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(10000);
+    const selected = selector => page.locator(selector).evaluate(input =>
+      input.value.slice(input.selectionStart, input.selectionEnd));
+    async function done(selector) {
+      assert.equal(await page.getAttribute(selector, 'enterkeyhint'), 'done');
+      await page.keyboard.press('Enter');
+      assert.ok(await page.locator(selector).evaluate(input => document.activeElement !== input));
+    }
+    await page.goto(server.origin);
+    await page.evaluate(() => {
+      window.fileFocus = [];
+      document.querySelector('#file-form').addEventListener('focusin', e => window.fileFocus.push(e.target.id));
+      window.fileSubmits = 0;
+      document.querySelector('#file-form').addEventListener('submit', () => window.fileSubmits++);
+    });
+    await page.tap('#file-start');
+    await page.waitForSelector('#file-dialog[open]');
+    assert.deepEqual(await page.evaluate(() => window.fileFocus), ['file-heading']);
+    const picker = page.waitForEvent('filechooser');
+    await page.tap('#file-pick-btn');
+    const longName = 'Screening'.repeat(16) + '.mp4';
+    await (await picker).setFiles({ name: longName, mimeType: 'video/mp4', buffer: Buffer.from('preview') });
+    await page.waitForSelector('#file-selected-summary');
+    assert.ok(await page.locator('#file-dialog').evaluate(d => d.scrollWidth <= d.clientWidth));
+    const change = page.waitForEvent('filechooser');
+    await page.tap('#file-selected-name');
+    await (await change).setFiles(fixtures.small);
+    await page.tap('#movie-title');
+    const title = await page.innerText('#file-selected-name');
+    assert.equal(await selected('#movie-title'), title.replace(/\.[^.]+$/, ''));
+    await page.keyboard.type('Movie night');
+    await done('#movie-title');
+    await page.tap('#movie-title');
+    assert.equal(await page.inputValue('#movie-title'), 'Movie night');
+    assert.equal(await selected('#movie-title'), '');
+    await page.tap('#guest-name');
+    assert.ok(await selected('#guest-name'));
+    await page.keyboard.type('Taylor');
+    assert.equal(await page.inputValue('#guest-name'), 'Taylor');
+    await done('#guest-name');
+    assert.equal(await page.evaluate(() => window.fileSubmits), 0);
+    await page.tap('#guest-name');
+    assert.equal(await selected('#guest-name'), '');
+    await page.tap('#guest-name-roll');
+    const generated = await page.inputValue('#guest-name');
+    await page.click('#guest-name');
+    assert.equal(await selected('#guest-name'), generated);
+    await page.uncheck('#file-share-toggle');
+    await page.tap('#file-submit');
+    await page.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
+    await page.reload();
+    await page.tap('#invite-guest-name');
+    assert.equal(await selected('#invite-guest-name'), generated);
+    await page.keyboard.type('Sam');
+    await done('#invite-guest-name');
+    await page.tap('#invite-join-without');
+    await page.waitForSelector('.room-person', { state: 'attached' });
+    await page.goto(server.origin);
+    await page.tap('#forget-room');
+    assert.ok(await page.isHidden('#last-room'));
+    assert.equal(await page.locator('#join-input:focus').count(), 0);
+    await page.tap('#file-start');
+    await page.tap('#guest-name');
+    assert.equal(await page.inputValue('#guest-name'), 'Sam');
+    assert.equal(await selected('#guest-name'), '');
+  });
+
   test(engine + ' drops a video, confirms sharing and rejoins from a new tab', {
     skip: SKIP_REASON, timeout: 45000,
   }, async t => {
@@ -447,8 +523,9 @@ for (const engine of ['Chromium', 'Firefox']) {
     await save(60000);
     await page.locator('#last-room-detail').filter({ hasText: '1 person in the room' }).waitFor();
     assert.equal(await page.innerText('#last-room-title'), 'Your last room');
-    await page.click('#forget-room');
+    await page.locator('#forget-room').press('Enter');
     assert.ok(await page.isHidden('#last-room'));
+    assert.equal(await page.locator('#join-form button:focus').count(), 1);
     assert.equal(await other.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
     await save(1200);
     await page.waitForSelector('#last-room');
@@ -553,7 +630,11 @@ test('Own-copy invite preserves the name, checks the selected video and leaves u
   await host.keyboard.press('Escape');
   await guest.goto(host.url());
   await guest.fill('#invite-guest-name', 'Sam');
-  await joinWithCopy(guest, fixtures.small);
+  await guest.setInputFiles('#invite-copy-input', fixtures.small);
+  const change = guest.waitForEvent('filechooser');
+  await guest.click('#invite-copy-name');
+  await (await change).setFiles(fixtures.small);
+  await guest.click('#invite-join-primary');
   await host.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
   await guest.waitForSelector('.wn-ready-dot.is-ready');
   assert.ok(await host.isHidden('#copy-invite'));

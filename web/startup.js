@@ -1,4 +1,5 @@
 import { pageStartup } from '/watch-startup.js';
+import { ubunym } from '/shared/ubumfa.mjs';
 import { SUPPORTS_WEBCODECS } from './file-support.js';
 
 // Shared by the public entry point and the lazy watch app. The public
@@ -112,9 +113,10 @@ function renderLastRoom() {
   const link = document.getElementById('rejoin-room');
   link.href = '/r/' + entry.code;
   document.getElementById('last-room').hidden = false;
-  document.getElementById('forget-room').onclick = () => {
+  document.getElementById('forget-room').onclick = event => {
     forgetRoom(entry.code);
-    document.getElementById('join-input').focus();
+    // Keep keyboard navigation nearby without opening a touch keyboard.
+    if (event.detail === 0) document.querySelector('#join-form button').focus();
   };
   expiryTimer = setTimeout(renderLastRoom, remaining);
   if (changed) {
@@ -160,6 +162,60 @@ export function showHome(signedIn = false) {
   $('file-start').hidden = !SUPPORTS_WEBCODECS;
   $('file-start-label').textContent = signedIn ? 'Watch a file together' : 'Watch a video file';
   $('plex-signin-label').textContent = 'Sign in with Plex';
+}
+
+export function suggestedTextField(input) {
+  let suggested = '';
+  const isSuggested = () => Boolean(suggested) && input.value === suggested;
+  input.addEventListener('input', () => { suggested = ''; });
+  input.addEventListener('click', () => {
+    if (isSuggested() && input.selectionStart === input.selectionEnd) {
+      input.setSelectionRange(0, input.value.length);
+    }
+  });
+  // Done finishes editing. Sharing and joining require an explicit action.
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    input.blur();
+  });
+  return {
+    isSuggested,
+    set(value, generated = true) {
+      suggested = generated ? value : '';
+      input.value = value;
+    },
+  };
+}
+
+// Older versions didn't distinguish generated names from custom ones.
+export function guestNameField(input, shuffle) {
+  const field = suggestedTextField(input);
+  const suggest = () => field.set(ubunym().fullName);
+  shuffle.onclick = suggest;
+
+  return {
+    reset() {
+      try {
+        const saved = localStorage.getItem('watchnight.guest.name')?.trim();
+        if (saved && saved !== 'Guest') {
+          field.set(saved, localStorage.getItem('watchnight.guest.generated') === '1');
+          return;
+        }
+      } catch {}
+      suggest();
+    },
+    save() {
+      if (!input.value.trim()) suggest();
+      const name = input.value.trim();
+      try {
+        localStorage.setItem('watchnight.guest.name', name);
+        if (field.isSuggested()) localStorage.setItem('watchnight.guest.generated', '1');
+        else localStorage.removeItem('watchnight.guest.generated');
+      } catch {}
+      return name;
+    },
+  };
 }
 
 // A viewer's choice is independent of sharing a file they picked themselves.

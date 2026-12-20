@@ -1,6 +1,5 @@
-import { startup, showHome, roomPreview, forgetRoom, helpSharePreference, rememberHelpShare } from './startup.js';
+import { startup, showHome, roomPreview, forgetRoom, guestNameField, helpSharePreference, rememberHelpShare } from './startup.js';
 import { SUPPORTS_WEBCODECS, SUPPORTS_DIRECT, FILE_PLAYBACK_HINT, DIRECT_PLAYBACK_HINT } from './file-support.js';
-import { ubunym } from '/shared/ubumfa.mjs';
 
 const $ = id => document.getElementById(id);
 
@@ -26,14 +25,6 @@ function fmtSize(bytes) {
     return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(1).replace(/\.0$/, '')} MB`;
   }
   return `${(n / (1024 * 1024 * 1024)).toFixed(2).replace(/\.?0+$/, '')} GB`;
-}
-
-function initialGuestName() {
-  try {
-    const saved = localStorage.getItem('watchnight.guest.name')?.trim() || '';
-    if (saved && saved !== 'Guest') return saved;
-  } catch {}
-  return ubunym().fullName;
 }
 
 let appPromise = null;
@@ -115,24 +106,12 @@ if (document.documentElement.dataset.signedIn) {
 
   const invitePanel = $('invite-join-panel');
   const inviteNameInput = $('invite-guest-name');
-  const inviteShuffle = $('invite-name-shuffle');
+  const inviteName = inviteNameInput && guestNameField(inviteNameInput, $('invite-name-shuffle'));
   const invitePrimary = $('invite-join-primary');
   const inviteUseCopy = $('invite-use-copy');
   const inviteWithout = $('invite-join-without');
   const inviteContributeRow = $('invite-contribute-row');
   const inviteContributeToggle = $('invite-contribute-toggle');
-
-  if (inviteShuffle && inviteNameInput) {
-    inviteShuffle.onclick = () => { inviteNameInput.value = ubunym().fullName; };
-  }
-
-  function chosenInviteName() {
-    const raw = inviteNameInput?.value.trim() || '';
-    const name = raw || ubunym().fullName;
-    if (inviteNameInput && !raw) inviteNameInput.value = name;
-    try { localStorage.setItem('watchnight.guest.name', name); } catch {}
-    return name;
-  }
 
   const copyInput = $('invite-copy-input');
   const disclosure = $('invite-disclosure');
@@ -163,7 +142,7 @@ if (document.documentElement.dataset.signedIn) {
 
   if (copyInput) {
     copyInput.onchange = updateCopy;
-    $('invite-copy-change').onclick = () => copyInput.click();
+    $('invite-copy-summary').onclick = () => copyInput.click();
     inviteUseCopy.onclick = () => {
       if (!copyInput.files.length) return copyInput.click();
       copyInput.value = '';
@@ -187,7 +166,7 @@ if (document.documentElement.dataset.signedIn) {
       if ((file && !copy) || code !== parseRoomCode(location.pathname) || $('stage-lobby').hidden) return;
       const contribute = receive && inviteContributeToggle.checked;
       if (receive) rememberHelpShare(contribute);
-      app.joinAsGuest({ code, name: chosenInviteName(), copy, autoReceive: receive, contribute });
+      app.joinAsGuest({ code, name: inviteName.save(), copy, autoReceive: receive, contribute });
       copyInput.value = '';
       $('invite-copy-name').textContent = '';
     } catch (err) {
@@ -273,9 +252,7 @@ if (document.documentElement.dataset.signedIn) {
         if (pitch) pitch.hidden = true;
         if ($('file-start')) $('file-start').hidden = true;
         invitePanel.hidden = false;
-        if (inviteNameInput && !inviteNameInput.value.trim()) {
-          inviteNameInput.value = initialGuestName();
-        }
+        if (!inviteNameInput.value.trim()) inviteName.reset();
         const titleEl = $('invite-file-title');
         const subEl = $('invite-file-sub');
         if (titleEl) titleEl.textContent = title || 'Watch together';

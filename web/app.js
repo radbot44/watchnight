@@ -23,7 +23,8 @@ import { panelFor, appendAction } from '/watch-menu.js';
 import { mountUploads, renderTransferSpeeds, renderFileStatus, receiverHint, codecMessage, showCodecError } from '/watch-direct-ui.js';
 import { formatBytes, formatSpeed, formatUploadLimit, mountDirect } from './direct.js';
 import {
-  startup, showHome, rememberRoom, rememberDeparture, hideLastRoom, forgetRoom, helpSharePreference, rememberHelpShare,
+  startup, showHome, rememberRoom, rememberDeparture, hideLastRoom, forgetRoom, guestNameField,
+  suggestedTextField, helpSharePreference, rememberHelpShare,
 } from './startup.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -2225,13 +2226,14 @@ $('signout-btn').onclick = () => {
   void library.setCatalog(undefined);
   leaveRoom();
 };
-const guestInput = $('guest-name');
 const rollName = $('guest-name-roll');
 uburoomControls.content(rollName, { label: 'New random name', icon: 'arrows-shuffle', iconOnly: true });
-rollName.onclick = () => { guestInput.value = ubunym().fullName; };
+const dialogName = guestNameField($('guest-name'), rollName);
+const movieTitle = $('movie-title');
+const titleField = suggestedTextField(movieTitle);
 
 $('file-pick-btn').onclick = () => $('movie-file').click();
-$('file-change-btn').onclick = () => $('movie-file').click();
+$('file-selected-summary').onclick = () => $('movie-file').click();
 $('movie-file').onchange = updateSelectedFile;
 function updateSelectedFile() {
   const file = $('movie-file').files[0];
@@ -2244,10 +2246,9 @@ function updateSelectedFile() {
     $('file-selected-size').textContent = file ? formatBytes(file.size) : '';
   }
   if (pickBtn) pickBtn.hidden = Boolean(file);
-  const title = $('movie-title');
   $('movie-label').hidden = !file || fileDialogMode === 'copy';
-  if (!$('movie-label').hidden && (!title.value.trim() || title.value === title.defaultValue)) {
-    title.defaultValue = title.value = name.replace(/\.[^.]+$/, '').slice(0, 180);
+  if (!$('movie-label').hidden && (!movieTitle.value.trim() || titleField.isSuggested())) {
+    titleField.set(name.replace(/\.[^.]+$/, '').slice(0, movieTitle.maxLength));
   }
 }
 
@@ -2304,7 +2305,6 @@ function bindCopy(copy) {
 export function joinAsGuest({ code, name, copy = null, autoReceive = false, contribute = false } = {}) {
   if (!code) return;
   guestName = (name || '').trim() || ubunym().fullName;
-  try { localStorage.setItem('watchnight.guest.name', guestName); } catch {}
   watchPlayer.unlockAudio();
   enterRoom(code, { copy, autoReceive: Boolean(autoReceive), contribute: Boolean(contribute) });
 }
@@ -2313,7 +2313,6 @@ export function openFileDialog({ code = '', media = null, inRoom = false, droppe
   if (!SUPPORTS_WEBCODECS && !code) return showRoomStatus(FILE_PLAYBACK_HINT);
   const dialog = $('file-dialog');
   const form = $('file-form');
-  $('movie-title').defaultValue = '';
   form.reset();
   const client = roomClient;
   const st = client?.getState();
@@ -2323,12 +2322,7 @@ export function openFileDialog({ code = '', media = null, inRoom = false, droppe
   );
   $('file-heading').textContent = media?.title || (inRoom ? 'Add file' : code ? 'Join as guest' : 'Watch a file together');
   $('guest-label').hidden = inRoom || Boolean(auth.user);
-  if (!$('guest-label').hidden) {
-    let saved = '';
-    try { saved = localStorage.getItem('watchnight.guest.name')?.trim() || ''; } catch {}
-    // Earlier clients saved the placeholder even when no name was chosen.
-    guestInput.value = saved && saved !== 'Guest' ? saved : ubunym().fullName;
-  }
+  if (!$('guest-label').hidden) dialogName.reset();
   $('file-fields').hidden = !SUPPORTS_WEBCODECS || Boolean(code);
   $('file-label').textContent = media ? 'Your copy' : 'Video file';
   $('file-pick-btn').textContent = media ? 'Choose your copy…' : 'Choose video file…';
@@ -2366,10 +2360,7 @@ export function openFileDialog({ code = '', media = null, inRoom = false, droppe
       const file = $('movie-file').files[0];
       const copy = file ? await checkCopy(file, media, signal) : null;
       if (signal.aborted || (file && !copy)) return;
-      if (!inRoom && !auth.user) {
-        guestName = guestInput.value.trim() || ubunym().fullName;
-        try { localStorage.setItem('watchnight.guest.name', guestName); } catch {}
-      }
+      if (!inRoom && !auth.user) guestName = dialogName.save();
       if (inRoom && client !== roomClient) throw new Error('Room changed. Reopen the queue.');
       if (code) {
         watchPlayer.unlockAudio();
@@ -2378,7 +2369,7 @@ export function openFileDialog({ code = '', media = null, inRoom = false, droppe
         if (!fileById(media.fileId)) throw new Error('This title is no longer in the room.');
         bindCopy(copy);
       } else {
-        const title = $('movie-title').value.trim() || 'Movie';
+        const title = movieTitle.value.trim() || 'Movie';
         const wantShare = Boolean(canShareInDialog && $('file-share-toggle').checked);
         $('file-cancel').disabled = true;
         watchPlayer.unlockAudio();

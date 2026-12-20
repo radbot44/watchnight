@@ -133,6 +133,10 @@
     color: var(--text);
     background: var(--elevated);
   }
+  /* The static heading receives initial dialog focus to keep mobile keyboards closed. */
+  #file-heading:focus {
+    outline: none;
+  }
   .wn-file-picker-field {
     display: grid;
     gap: var(--space-6);
@@ -163,6 +167,9 @@
   }
   .wn-file-summary {
     display: flex;
+    min-width: 0;
+    width: 100%;
+    min-height: 44px;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-10);
@@ -174,6 +181,15 @@
   }
   .wn-file-summary[hidden] {
     display: none;
+  }
+  .wn-file-summary:hover {
+    background: var(--hover);
+  }
+  .wn-file-change {
+    flex: none;
+    color: var(--accent-text);
+    font-size: var(--font-size-12);
+    font-weight: 600;
   }
   .wn-file-summary-name {
     min-width: 0;
@@ -865,23 +881,6 @@
   }
   .wn-empty-contribute[hidden] {
     display: none;
-  }
-  .wn-inline-action {
-    background: none;
-    border: 0;
-    padding: var(--space-2) var(--space-6);
-    min-height: 24px;
-    border-radius: var(--radius-6);
-    color: var(--accent-text);
-    font: inherit;
-    font-size: var(--font-size-12);
-    font-weight: 600;
-    cursor: pointer;
-    flex: none;
-  }
-  .wn-inline-action:hover {
-    background: var(--hover);
-    text-decoration: underline;
   }
   .wn-diag-details {
     margin-top: var(--space-10);

@@ -185,16 +185,16 @@
                     <div class="wn-invite-name-field">
                       <label for="invite-guest-name">Your name</label>
                       <div class="guest-name-row">
-                        <input id="invite-guest-name" type="text" maxlength="40" autocomplete="nickname" />
+                        <input id="invite-guest-name" type="text" maxlength="40" autocomplete="nickname" enterkeyhint="done" />
                         <button id="invite-name-shuffle" class="quiet wn-shuffle-btn" type="button" aria-label="New random name"><!--icon:arrows-shuffle--><span>Shuffle</span></button>
                       </div>
                     </div>
                     <p id="invite-disclosure" class="hint wn-invite-disclosure" hidden></p>
                     <input id="invite-copy-input" type="file" accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*" hidden />
-                    <div id="invite-copy-summary" class="wn-file-summary" hidden>
+                    <button type="button" id="invite-copy-summary" class="wn-file-summary" hidden>
                       <span id="invite-copy-name" class="wn-file-summary-name"></span>
-                      <button id="invite-copy-change" class="wn-inline-action" type="button">Change</button>
-                    </div>
+                      <span class="wn-file-change">Change</span>
+                    </button>
                     <div id="invite-contribute-row" class="wn-share-toggle-box wn-invite-contribute-box" hidden>
                       <label class="wn-share-toggle-head">
                         <span class="wn-share-toggle-label">Help send the video to others</span>
@@ -701,11 +701,11 @@
       </div>
       <dialog id="file-dialog" class="watch-dialog dialog-small" aria-labelledby="file-heading">
         <form id="file-form">
-          <h2 id="file-heading">Watch a file together</h2>
+          <h2 id="file-heading" tabindex="-1" autofocus>Watch a file together</h2>
           <div id="guest-label">
             <label for="guest-name">Your name</label>
             <div class="guest-name-row">
-              <input id="guest-name" type="text" maxlength="40" autocomplete="nickname" />
+              <input id="guest-name" type="text" maxlength="40" autocomplete="nickname" enterkeyhint="done" />
               <button id="guest-name-roll" class="icon-button" type="button"></button>
             </div>
           </div>
@@ -714,14 +714,14 @@
               <span id="file-label" class="wn-field-label">Video file</span>
               <input id="movie-file" type="file" accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*" class="wn-sr-file-input" />
               <button type="button" id="file-pick-btn" class="quiet wn-file-pick-btn">Choose video file…</button>
-              <div id="file-selected-summary" class="wn-file-summary" hidden>
+              <button type="button" id="file-selected-summary" class="wn-file-summary" hidden>
                 <span id="file-selected-name" class="wn-file-summary-name"></span>
                 <span id="file-selected-size" class="wn-file-summary-size"></span>
-                <button type="button" id="file-change-btn" class="wn-inline-action">Change</button>
-              </div>
+                <span class="wn-file-change">Change</span>
+              </button>
             </div>
             <label id="movie-label" hidden>Title shared with the room
-              <input id="movie-title" type="text" maxlength="180" placeholder="Movie" />
+              <input id="movie-title" type="text" maxlength="180" placeholder="Movie" enterkeyhint="done" />
             </label>
             <div id="file-share-row" class="wn-share-toggle-box" hidden>
               <label class="wn-share-toggle-head">
