@@ -226,7 +226,14 @@
                       <button class="quiet" type="submit">Join</button>
                     </form>
                     <div id="last-room" hidden>
-                      <a id="rejoin-room"><!--icon:history-->Rejoin last room <span id="last-room-code"></span></a>
+                      <a id="rejoin-room">
+                        <!--icon:history-->
+                        <span class="wn-return-info">
+                          <strong id="last-room-title">Your last room</strong>
+                          <span id="last-room-detail"></span>
+                        </span>
+                        <span class="wn-return-action">Rejoin</span>
+                      </a>
                       <button type="button" id="forget-room" class="quiet icon-button" aria-label="Forget last room" title="Forget last room"><!--icon:close--></button>
                     </div>
                     <button id="invite-retry" type="button" class="primary" hidden>Try again</button>

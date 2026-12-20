@@ -511,32 +511,71 @@
     display: flex;
     align-items: center;
     flex-basis: 100%;
-    gap: var(--space-8);
+    min-width: 0;
+    padding-top: var(--space-4);
+    gap: var(--space-4);
   }
   #rejoin-room {
     display: flex;
     flex: 1;
-    flex-wrap: wrap;
+    min-width: 0;
     align-items: center;
-    gap: var(--space-8);
-    min-height: 40px;
+    gap: var(--space-10);
+    min-height: 44px;
     color: var(--accent-text);
-    font-weight: 600;
-    font-size: var(--font-size-14);
     text-decoration: none;
+    border-radius: var(--radius-8);
   }
-  #rejoin-room:hover { text-decoration: underline; }
-  #last-room-code {
+  #rejoin-room > svg { width: 19px; height: 19px; flex: none; }
+  .wn-return-info {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: var(--space-3);
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+  }
+  #last-room-title, #last-room-detail {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+  #last-room-title {
+    color: var(--text);
+    font-size: 15px;
+  }
+  #last-room-detail {
     color: var(--muted);
     font-size: 13px;
-    letter-spacing: .05em;
+  }
+  .wn-return-action {
+    display: grid;
+    align-items: center;
+    min-height: 36px;
+    padding-inline: var(--space-12);
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    border-radius: var(--radius-10);
+    font-weight: 600;
+    font-size: var(--font-size-14);
+  }
+  #rejoin-room:is(:hover, :focus-visible) .wn-return-action {
+    background: color-mix(in srgb, var(--primary) 21%, transparent);
   }
   #forget-room {
+    flex: none;
+    margin-inline-end: calc(-1 * var(--space-8));
     background: transparent;
     color: var(--muted);
   }
   #forget-room:hover { background: var(--hover); }
-  #last-room svg { width: 17px; height: 17px; }
+  #forget-room svg { width: 16px; height: 16px; }
+  @media (max-width: 400px) {
+    #rejoin-room { gap: var(--space-7); }
+    .wn-return-action { padding-inline: var(--space-9); }
+    #last-room-title { font-size: var(--font-size-14); }
+    #last-room-detail { font-size: var(--font-size-12); }
+  }
   @media (pointer: coarse), (max-width: 700px) {
     .wn-drop-hint { display: none; }
   }

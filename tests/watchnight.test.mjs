@@ -306,6 +306,23 @@ test('guest styling follows the viewer across snapshots independently of name an
   checkRoster(restored.state);
 });
 
+test('room previews count only connected viewers and retain the title when empty', async t => {
+  const id = await createRoom();
+  const preview = async () => (await fetch(base + '/api/rooms/' + id)).json();
+  const host = await join(t, id);
+  assert.ok((await host.command('queue.playNow', { item: item(42) })).ok);
+  const friend = await join(t, id);
+  assert.equal((await preview()).viewerCount, 2);
+  const closed = new Promise(resolve => friend.ws.addEventListener('close', resolve, { once: true }));
+  friend.ws.close(4000, 'Reconnect');
+  await closed;
+  assert.equal((await preview()).viewerCount, 1);
+  await host.leave();
+  const empty = await preview();
+  assert.equal(empty.viewerCount, 0);
+  assert.equal(empty.title, 'Film 42');
+});
+
 test('a file title starts paused, shares only display metadata and allows guest controls', async t => {
   const id = await createRoom();
   const host = await join(t, id);

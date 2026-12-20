@@ -8,58 +8,139 @@ export const startup = pageStartup(document);
 const lastRoomKey = 'watchnight.lastRoom';
 const lastRoomLifetime = 6 * 60 * 60 * 1000;
 let expiryTimer;
+let refreshTimer;
+let displayed;
+let departure;
+
+// Both invitations and the shortcut use the same public metadata. A temporary
+// failure must never cause the browser to forget a valid room.
+export async function roomPreview(code) {
+  const res = await fetch('/api/rooms/' + encodeURIComponent(code), {
+    cache: 'no-store', signal: AbortSignal.timeout(10000),
+  });
+  if (res.status === 404 || res.status === 410) return null;
+  if (!res.ok) throw new Error('Preview unavailable');
+  const data = await res.json();
+  if (!data?.exists || !Number.isInteger(data.viewerCount) || data.viewerCount < 0 ||
+      (data.title != null && typeof data.title !== 'string')) throw new Error('Invalid room preview');
+  return data;
+}
 
 function readLastRoom() {
   try {
     const entry = JSON.parse(localStorage.getItem(lastRoomKey));
-    if (!entry) return;
-    const remaining = entry.expiresAt - Date.now();
-    if (typeof entry.code === 'string' && /^[a-z0-9]{6,16}$/.test(entry.code) &&
-        remaining > 0 && remaining <= lastRoomLifetime) return entry;
-    localStorage.removeItem(lastRoomKey);
+    if (typeof entry?.code === 'string' && /^[a-z0-9]{6,16}$/.test(entry.code) &&
+        Number.isFinite(entry.expiresAt)) return entry;
   } catch {}
 }
 
-// Save only after the server admits this viewer. The link follows the normal
-// invite flow, including the file picker and receive/upload choices.
-export function rememberRoom(code) {
-  try {
-    localStorage.setItem(lastRoomKey, JSON.stringify({ code, expiresAt: Date.now() + lastRoomLifetime }));
-  } catch {}
-  renderLastRoom();
+// Only the code and deadline survive a page load. Never restore a shortcut
+// dismissed in another tab or overwrite a newer visit when leaving.
+export function rememberRoom(code, snapshot = null) {
+  const expiresAt = Date.now() + lastRoomLifetime;
+  try { localStorage.setItem(lastRoomKey, JSON.stringify({ code, expiresAt })); } catch {}
+  departure = snapshot && { code, expiresAt, ...snapshot };
+}
+
+export function rememberDeparture(state) {
+  if (!state?.you || readLastRoom()?.code !== state.roomId) return;
+  const media = state.media || state.ending?.completed;
+  const title = media?.grandparentTitle ? media.grandparentTitle + ' · ' + media.title : media?.title;
+  const viewerCount = state.viewers.filter(v => v.connected && v.viewerId !== state.you.viewerId).length;
+  rememberRoom(state.roomId, { title, viewerCount });
 }
 
 export function forgetRoom(code) {
   if (code && readLastRoom()?.code !== code) return;
   try { localStorage.removeItem(lastRoomKey); } catch {}
-  renderLastRoom();
+  departure = null;
+  hideLastRoom();
+}
+
+export function hideLastRoom() {
+  clearTimeout(expiryTimer);
+  clearTimeout(refreshTimer);
+  displayed = null;
+  document.getElementById('last-room').hidden = true;
+  document.getElementById('forget-room').onclick = null;
+  document.getElementById('rejoin-room').removeAttribute('href');
+  document.getElementById('last-room-title').textContent = '';
+  document.getElementById('last-room-title').removeAttribute('title');
+  document.getElementById('last-room-detail').textContent = '';
+}
+
+function showDetails(title, viewerCount) {
+  const heading = document.getElementById('last-room-title');
+  const detail = document.getElementById('last-room-detail');
+  heading.textContent = title || 'Your last room';
+  heading.title = heading.textContent;
+  detail.textContent = title && departure?.title && title !== departure.title
+    ? 'You left during ' + departure.title
+    : viewerCount === 0 ? 'Room is empty'
+    : viewerCount === 1 ? '1 person in the room' : viewerCount + ' people in the room';
+}
+
+async function refreshPreview(entry) {
+  if (entry !== displayed || document.hidden) return;
+  try {
+    const preview = await roomPreview(entry.code);
+    if (entry !== displayed) return;
+    if (!preview) return forgetRoom(entry.code);
+    showDetails(preview.title, preview.viewerCount);
+  } catch {
+    if (entry !== displayed) return;
+    document.getElementById('last-room-detail').textContent = 'Couldn’t check room status';
+  }
+  if (!document.hidden) refreshTimer = setTimeout(() => refreshPreview(entry), 60000);
 }
 
 function renderLastRoom() {
-  const row = document.getElementById('last-room');
-  if (!row) return;
-  clearTimeout(expiryTimer);
+  const lobby = document.getElementById('stage-lobby');
+  if (!lobby || lobby.hidden || lobby.dataset.invite || !document.body.classList.contains('outside-room')) return;
   const entry = readLastRoom();
-  row.hidden = !entry;
-  const link = document.getElementById('rejoin-room');
   if (!entry) {
-    link.removeAttribute('href');
-    document.getElementById('last-room-code').textContent = '';
-    return;
+    departure = null;
+    return hideLastRoom();
   }
+  const remaining = entry.expiresAt - Date.now();
+  if (remaining <= 0 || remaining > lastRoomLifetime) return forgetRoom(entry.code);
+  clearTimeout(expiryTimer);
+  clearTimeout(refreshTimer);
+  const changed = entry.code !== displayed?.code || entry.expiresAt !== displayed?.expiresAt;
+  displayed = entry;
+  if (entry.code !== departure?.code || entry.expiresAt !== departure?.expiresAt) departure = null;
+  const link = document.getElementById('rejoin-room');
   link.href = '/r/' + entry.code;
-  document.getElementById('last-room-code').textContent = entry.code.toUpperCase();
+  document.getElementById('last-room').hidden = false;
   document.getElementById('forget-room').onclick = () => {
     forgetRoom(entry.code);
     document.getElementById('join-input').focus();
   };
-  expiryTimer = setTimeout(renderLastRoom, entry.expiresAt - Date.now());
+  expiryTimer = setTimeout(renderLastRoom, remaining);
+  if (changed) {
+    if (departure) showDetails(departure.title, departure.viewerCount);
+    else {
+      const heading = document.getElementById('last-room-title');
+      heading.textContent = 'Your last room';
+      heading.removeAttribute('title');
+      document.getElementById('last-room-detail').textContent = 'Checking room…';
+    }
+  }
+  // The server may still be processing our own socket close. Show the local
+  // count immediately and give the leave a moment before checking again.
+  if (changed && departure) refreshTimer = setTimeout(() => refreshPreview(entry), 1000);
+  else void refreshPreview(entry);
 }
 
 window.addEventListener('storage', event => {
   if (event.key === lastRoomKey || event.key === null) renderLastRoom();
 });
-window.addEventListener('pageshow', renderLastRoom);
+window.addEventListener('pageshow', event => { if (event.persisted) renderLastRoom(); });
+window.addEventListener('online', renderLastRoom);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearTimeout(refreshTimer);
+  else renderLastRoom();
+});
 
 // Both the lightweight entry point and the mounted app return here after an invite.
 export function showHome(signedIn = false) {

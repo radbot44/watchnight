@@ -1,4 +1,4 @@
-import { startup, showHome, forgetRoom, helpSharePreference, rememberHelpShare } from './startup.js';
+import { startup, showHome, roomPreview, forgetRoom, helpSharePreference, rememberHelpShare } from './startup.js';
 import { SUPPORTS_WEBCODECS, SUPPORTS_DIRECT, FILE_PLAYBACK_HINT, DIRECT_PLAYBACK_HINT } from './file-support.js';
 import { ubunym } from '/shared/ubumfa.mjs';
 
@@ -256,20 +256,15 @@ if (document.documentElement.dataset.signedIn) {
     retry.hidden = true;
     $('lobby-error').hidden = true;
     try {
-      const res = await fetch('/api/rooms/' + encodeURIComponent(code), {
-        cache: 'no-store', signal: AbortSignal.timeout(10000),
-      });
+      const preview = await roomPreview(code);
       if (appPromise || seq !== previewSeq) return;
-      if (res.status === 404 || res.status === 410) {
+      if (!preview) {
         forgetRoom(code);
         history.replaceState(null, '', '/');
         resetLobby('Room not found or expired. Check the code or ask for a new link.');
         return;
       }
-      if (!res.ok) throw new Error('Preview unavailable');
-      const { exists, title, viewerCount, file } = await res.json();
-      if (!exists || !Number.isInteger(viewerCount)) throw new Error('Invalid room preview');
-      if (appPromise || seq !== previewSeq) return;
+      const { title, viewerCount, file } = preview;
       inviteCode = code;
       inviteFile = file && { ...file, title };
       lobby.dataset.invite = file ? 'file' : title ? 'plex' : 'empty';

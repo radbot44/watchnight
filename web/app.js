@@ -22,7 +22,9 @@ import { createRoomClient } from './room.js';
 import { panelFor, appendAction } from '/watch-menu.js';
 import { mountUploads, renderTransferSpeeds, renderFileStatus, receiverHint, codecMessage, showCodecError } from '/watch-direct-ui.js';
 import { formatBytes, formatSpeed, formatUploadLimit, mountDirect } from './direct.js';
-import { startup, showHome, rememberRoom, forgetRoom, helpSharePreference, rememberHelpShare } from './startup.js';
+import {
+  startup, showHome, rememberRoom, rememberDeparture, hideLastRoom, forgetRoom, helpSharePreference, rememberHelpShare,
+} from './startup.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PREFS_KEY = 'watchnight.playerPrefs';
@@ -1869,6 +1871,7 @@ function initPlexServers(pending) {
     serversPromise = null;
     opening.cancel();
     if (err?.status === 401) {
+      forgetRoom();
       signOutPlex();
       auth = { token: '', user: null };
       servers = [];
@@ -1920,6 +1923,7 @@ function teardownRoom({ renderOutside = true } = {}) {
 }
 
 function enterRoom(roomId, { push = true, copy = null, autoReceive = false, contribute = false } = {}) {
+  hideLastRoom();
   teardownRoom({ renderOutside: false });
   currentRoomId = roomId;
   if (copy?.fileId) localCopies.set(copy.fileId, copy);
@@ -1988,6 +1992,7 @@ function enterRoom(roomId, { push = true, copy = null, autoReceive = false, cont
 }
 
 function leaveRoom({ push = true } = {}) {
+  rememberDeparture(roomClient?.getState());
   teardownRoom();
   if (push && location.pathname !== '/') history.pushState(null, '', '/');
 }
@@ -2469,10 +2474,7 @@ roomMenu($('room-menu-btn'), 'Room options', panel => {
     row.append('Everyone can control', input);
     panel.append(row);
   }
-  appendAction(panel, 'Leave room', 'logout', () => {
-    forgetRoom(currentRoomId);
-    leaveRoom();
-  }).classList.add('is-danger');
+  appendAction(panel, 'Leave room', 'logout', () => leaveRoom()).classList.add('is-danger');
 });
 
 function togglePlay() {

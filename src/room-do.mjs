@@ -746,7 +746,8 @@ export class RoomDurableObject extends DurableObject {
       const title = media
         ? (media.grandparentTitle ? `${media.grandparentTitle} · ${media.title}` : media.title)
         : null;
-      const viewerCount = this.room ? this.room.viewers.size : 0;
+      // A disconnected viewer can remain on the roster during the reconnect grace period.
+      const viewerCount = this.livePeerCount();
       const share = media?.fileId ? this.activeShare() : null;
       const owner = share?.source ? this.room?.viewers.get(share.viewerId) : null;
       const shared = share

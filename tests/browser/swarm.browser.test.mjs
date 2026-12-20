@@ -256,6 +256,13 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(guest.url(), url);
     await page.waitForFunction(() => window.plexProbe.state.viewers.length === 3 &&
       window.plexProbe.state.viewers.every(v => !v.guest && !v.spectating));
+    await guest.click('#brand-btn');
+    await guest.waitForSelector('#rejoin-room');
+    assert.equal(await guest.innerText('#last-room-title'), 'Switch test');
+    assert.equal(await guest.innerText('#last-room-detail'), '2 people in the room');
+    await guest.click('#signout-btn');
+    assert.ok(await guest.isHidden('#last-room'));
+    assert.equal(await guest.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
   });
 
   test(engine + ' keeps GitHub inside About and shows the next theme in the header', {
@@ -337,6 +344,8 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.deepEqual(Object.keys(stored).sort(), ['code', 'expiresAt']);
     assert.equal(stored.code, new URL(url).pathname.slice(3));
     assert.ok(stored.expiresAt > Date.now() && stored.expiresAt <= Date.now() + 6 * 3600_000);
+    await next.locator('#last-room-title').filter({ hasText: 'Private screening' }).waitFor();
+    assert.ok(!(await next.innerText('#last-room')).includes(stored.code.toUpperCase()));
     await next.click('#rejoin-room');
     await next.waitForSelector('#invite-join-panel');
     assert.equal(next.url(), url);
@@ -348,6 +357,20 @@ for (const engine of ['Chromium', 'Firefox']) {
     await next.click('#room-menu-btn');
     await next.click('.wn-menu:popover-open .room-tools-item:has-text("Leave room")');
     await next.waitForSelector('#join-input');
+    await next.waitForSelector('#last-room');
+    assert.equal(await next.innerText('#last-room-title'), 'Private screening');
+    assert.equal(await next.innerText('#last-room-detail'), 'Room is empty');
+    const afterLeave = await next.evaluate(() => JSON.parse(localStorage.getItem('watchnight.lastRoom')));
+    assert.deepEqual(Object.keys(afterLeave).sort(), ['code', 'expiresAt']);
+    assert.equal(afterLeave.code, stored.code);
+    assert.ok(afterLeave.expiresAt > stored.expiresAt);
+    await next.route('**/api/rooms/' + stored.code, route => route.fulfill({
+      json: { exists: true, title: 'Second feature', viewerCount: 2 },
+    }));
+    await next.evaluate(() => window.dispatchEvent(new Event('online')));
+    await next.locator('#last-room-title').filter({ hasText: 'Second feature' }).waitFor();
+    assert.equal(await next.innerText('#last-room-detail'), 'You left during Private screening');
+    await next.click('#forget-room');
     assert.ok(await next.isHidden('#last-room'));
     assert.equal(await next.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
   });
@@ -415,10 +438,15 @@ for (const engine of ['Chromium', 'Firefox']) {
     const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff);
     t.after(() => ctx.close());
     const other = await ctx.newPage();
+    await page.route('**/api/rooms/abcdef', route => route.fulfill({
+      json: { exists: true, title: null, viewerCount: 1 },
+    }));
     await Promise.all([page.goto(server.origin), other.goto(server.origin)]);
     const save = ms => other.evaluate(ms => localStorage.setItem('watchnight.lastRoom',
       JSON.stringify({ code: 'abcdef', expiresAt: Date.now() + ms })), ms);
     await save(60000);
+    await page.locator('#last-room-detail').filter({ hasText: '1 person in the room' }).waitFor();
+    assert.equal(await page.innerText('#last-room-title'), 'Your last room');
     await page.click('#forget-room');
     assert.ok(await page.isHidden('#last-room'));
     assert.equal(await other.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
@@ -426,6 +454,45 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.waitForSelector('#last-room');
     await page.waitForSelector('#last-room', { state: 'hidden' });
     assert.equal(await other.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
+  });
+
+  test(engine + ' keeps the shortcut through outages and ignores late previews after dismissal', {
+    skip: SKIP_REASON, timeout: 30000,
+  }, async t => {
+    const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff);
+    t.after(() => ctx.close());
+    const path = '/api/rooms/abcdef';
+    const pending = Promise.withResolvers();
+    let status = 503;
+    await page.route('**' + path, async route => {
+      if (status === 200) return route.fulfill({ json: { exists: true, title: 'The General', viewerCount: 2 } });
+      if (status === 'pending') return pending.resolve(route);
+      await route.fulfill({ status });
+    });
+    await page.goto(server.origin);
+    const save = () => page.evaluate(() => localStorage.setItem('watchnight.lastRoom',
+      JSON.stringify({ code: 'abcdef', expiresAt: Date.now() + 60000 })));
+    await save();
+    await page.reload();
+    await page.locator('#last-room-detail').filter({ hasText: 'Couldn’t check room status' }).waitFor();
+    assert.equal(await page.getAttribute('#rejoin-room', 'href'), '/r/abcdef');
+    status = 200;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.locator('#last-room-title').filter({ hasText: 'The General' }).waitFor();
+    assert.equal(await page.innerText('#last-room-detail'), '2 people in the room');
+    status = 'pending';
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    const route = await pending.promise;
+    await page.click('#forget-room');
+    await route.fulfill({ json: { exists: true, title: 'Delayed response', viewerCount: 1 } });
+    await page.waitForLoadState('networkidle');
+    assert.ok(await page.isHidden('#last-room'));
+    assert.equal(await page.textContent('#last-room-title'), '');
+    status = 410;
+    await save();
+    await page.reload();
+    await page.waitForFunction(() => !localStorage.getItem('watchnight.lastRoom'));
+    assert.ok(await page.isHidden('#last-room'));
   });
 
   test(engine + ' creates a file room and opens audio settings during playback', {
@@ -568,6 +635,8 @@ test(
     await host.page.locator('.room-person:has-text("KickMe") .wn-viewer-menu-btn').click();
     await host.page.click('.wn-menu:popover-open .room-tools-item:has-text("Kick KickMe")');
     await kicked.page.waitForSelector('#lobby-error:not([hidden])');
+    assert.ok(await kicked.page.isHidden('#last-room'));
+    assert.equal(await kicked.page.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
     await kicked.page.waitForTimeout(300);
     assert.equal(await idbBlockCount(kicked.page), 0, 'Kicked viewer cache must be purged');
 

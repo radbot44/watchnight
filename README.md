@@ -60,7 +60,7 @@ Useful scripts:
 - **Code-only room entry:** Anyone with a valid room code or invite link (`/r/<code>`) can join the room, see the participant list and queue, and use the controls allowed by the room's host setting. Share codes only with people you want in the room.
 - **Per-viewer Plex access:** Sign in with Plex to browse and play Plex titles. Each viewer resolves titles using their own Plex account (from a shared server or their own matching copy). **Join without watching** lets guests view the room without delaying playback. They can sign in from the player to watch in the same room.
 - **No media proxying:** Plex tokens stay in the browser (`localStorage`), and media/metadata requests go directly from the browser to Plex. Queue items stored in the room Durable Object contain only shared title identity and display metadata.
-- **Rejoin last room** opens the usual invite link. The shortcut saves only the room code and expiry time in this browser for up to six hours after joining. Use the × beside the shortcut to forget it on a shared device. Leaving through **Leave room**, signing out or being removed clears it. Pick your local file again if needed.
+- **Rejoin** opens the usual invite link, even after you choose **Leave room**. The lobby shows the current title and how many people are connected. If the title changes while you’re on that page, the row also shows what you left. The previous title stays in memory on that page. Only the code and expiry time are saved for the shortcut, for up to six hours after joining or leaving. Use × to forget the room. Signing out, being removed or an expired room clears the shortcut too. Temporary connection failures keep it available. Pick your local file again if needed.
 - **Expiry:** Rooms are reserved via `POST /api/rooms`. Empty rooms expire automatically after 6 hours (`EMPTY_TTL_MS`) via a Durable Object alarm, deleting all stored room, queue, and history state. Unknown or expired room links return to the lobby. If a guest invite lookup times out or the connection fails, **Try again** checks the same link.
 
 ## Feature boundary with uburoom
@@ -81,7 +81,7 @@ WatchNight pins `upstream/uburoom` as a Git submodule and reuses its portable mo
 
 ## Page startup
 
-`web/startup.js` owns the shared page coordinator for both the public entry point and the watch app. On a signed-in reload, `boot.js` starts Plex discovery alongside the app import and passes the pending read to `startWatch`. Media uses that same startup region through catalog rendering. The signed-out lobby only needs its invite preview. A room starts independently of Plex and publishes its first snapshot before the queue finishes loading.
+`web/startup.js` owns the shared page coordinator for both the public entry point and the watch app. On a signed-in reload, `boot.js` starts Plex discovery alongside the app import and passes the pending read to `startWatch`. Media uses that same startup region through catalog rendering. The lobby uses the public room preview for invites and the Rejoin row. The shortcut refreshes in the background once a minute while the lobby is visible and when you return to the tab. A room starts independently of Plex and publishes its first snapshot before the queue finishes loading.
 
 Use the [shared startup contract](upstream/uburoom/docs/development.md#first-paint-and-startup) for new panels. Keep provider calls and credentials in the browser.
 
