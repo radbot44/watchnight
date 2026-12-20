@@ -37,7 +37,8 @@
   }
   .wn-source-icon, .wn-source-next, .wn-source-info small,
   .wn-stage-lobby:not([data-invite='plex']) #plex-requirement,
-  [data-invite] :is(#join-form, .wn-join-label, .wn-lobby-uburoom),
+  [data-invite] :is(#join-form, .wn-join-label, .wn-lobby-uburoom, #last-room),
+  [data-invite='error'] .wn-source,
   [data-invite='pending'] .wn-source,
   [data-invite='file'] .wn-source,
   .wn-signed-in-lobby :is(.wn-join-label, .wn-lobby-uburoom),
@@ -283,12 +284,43 @@
   #account {
     anchor-name: --watchnight-header;
   }
+  .wn-header-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: var(--radius-8);
+    background: transparent;
+    color: var(--muted);
+  }
+  .wn-header-icon > svg {
+    width: 22px;
+    height: 22px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .wn-header-icon .appearance-thumb,
+  [data-theme='dark'] .wn-to-dark,
+  [data-theme='light'] .wn-to-light {
+    display: none;
+  }
+  .wn-header-icon:hover, .wn-header-icon:focus-visible, #account:has(:popover-open) #about-btn {
+    color: var(--text);
+  }
+  .wn-header-icon:focus-visible, #github-link:focus-visible {
+    outline: 2px solid var(--accent-text);
+  }
   .wn-about-popup {
     position: fixed;
     inset: 4.5rem var(--space-12) auto auto;
     margin: 0;
     inline-size: min(380px, calc(100vw - 2 * var(--space-12)));
-    max-block-size: calc(100dvh - 5rem);
+    max-block-size: calc(100dvh - 5.5rem);
     overflow: auto;
     padding: var(--space-16);
     color: var(--text);
@@ -300,13 +332,37 @@
   @supports (bottom: anchor(top)) {
     .wn-about-popup {
       position-anchor: --watchnight-header;
-      inset: calc(anchor(bottom) + var(--space-6)) anchor(right) auto auto;
+      inset: calc(anchor(bottom) + var(--space-6)) anchor(right) var(--space-12) auto;
+      inline-size: min(380px, anchor-size(width));
+      block-size: fit-content;
     }
   }
   .wn-about-popup h2 {
     margin: 0 0 var(--space-8);
-    font-size: var(--font-size-16);
+    font-size: 18px;
   }
+  .wn-about-popup p {
+    margin: 0 0 var(--space-14);
+    text-wrap: balance;
+    font-size: var(--font-size-14);
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  #github-link {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    margin: var(--space-16) 0 calc(-1 * var(--space-8));
+    padding-top: var(--space-8);
+    border-top: 1px solid var(--border);
+    min-height: 48px;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  #github-link:hover { color: var(--text); }
+  #github-link svg:last-child { width: 14px; height: 14px; }
 
   .wn-brand {
     display: inline-flex;
@@ -333,26 +389,6 @@
   }
   .wn-brand-uburoom:hover {
     opacity: 1;
-  }
-  .account-actions a.wn-github-link {
-    background: transparent;
-    color: var(--muted);
-    gap: var(--space-6);
-    padding: 0 var(--space-10);
-    min-height: var(--watch-control-height);
-    border-radius: var(--radius-10);
-    font-size: var(--font-size-14);
-    font-weight: 500;
-  }
-  .account-actions a.wn-github-link:hover {
-    background: var(--elevated);
-    color: var(--text);
-  }
-  .account-actions a.wn-github-link svg {
-    width: var(--space-18);
-    height: var(--space-18);
-    display: block;
-    flex: none;
   }
   .wn-brand-title {
     font-family: var(--font-heading);
@@ -471,6 +507,62 @@
     flex: 1;
     min-width: 0;
   }
+  #stage-lobby:not([data-invite]) #last-room:not([hidden]) {
+    display: flex;
+    align-items: center;
+    flex-basis: 100%;
+    gap: var(--space-8);
+  }
+  #rejoin-room {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-8);
+    min-height: 40px;
+    color: var(--accent-text);
+    font-weight: 600;
+    font-size: var(--font-size-14);
+    text-decoration: none;
+  }
+  #rejoin-room:hover { text-decoration: underline; }
+  #last-room-code {
+    color: var(--muted);
+    font-size: 13px;
+    letter-spacing: .05em;
+  }
+  #forget-room {
+    background: transparent;
+    color: var(--muted);
+  }
+  #forget-room:hover { background: var(--hover); }
+  #last-room svg { width: 17px; height: 17px; }
+  @media (pointer: coarse), (max-width: 700px) {
+    .wn-drop-hint { display: none; }
+  }
+  #file-drop:not([hidden]) {
+    position: fixed;
+    inset: var(--space-16);
+    z-index: 100;
+    pointer-events: none;
+    display: grid;
+    place-content: center;
+    gap: var(--space-10);
+    text-align: center;
+    background: color-mix(in srgb, var(--card) 94%, transparent);
+    border: 2px dashed var(--accent-text);
+    border-radius: var(--radius-16);
+    color: var(--muted);
+  }
+  #file-drop strong {
+    display: grid;
+    justify-items: center;
+    gap: var(--space-16);
+    color: var(--text);
+    font: 700 var(--font-size-24) var(--font-heading);
+  }
+  #file-drop svg { width: 44px; height: 44px; color: var(--accent-text); }
+  #invite-retry { min-height: 44px; }
   .wn-plex-img {
     width: var(--space-20);
     height: var(--space-20);
@@ -485,23 +577,30 @@
   }
   .wn-lobby-points {
     list-style: none;
-    margin: var(--space-4) 0 0;
+    margin: 0;
     padding: var(--space-14) 0 0;
     border-top: var(--space-1) solid var(--border);
     display: grid;
-    gap: var(--space-10);
+    gap: var(--space-14);
   }
   .wn-lobby-point {
     display: grid;
     grid-template-columns: var(--space-18) minmax(0, 1fr);
     gap: var(--space-10);
     align-items: start;
-    font-size: var(--font-size-12);
+    font-size: 13px;
     line-height: 1.45;
     color: var(--muted);
   }
+  .wn-lobby-point strong {
+    display: block;
+    color: var(--text);
+    font-size: var(--font-size-14);
+    margin-bottom: var(--space-2);
+  }
   .wn-lobby-point-icon {
-    color: var(--primary);
+    margin-top: 1px;
+    color: var(--accent-text);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1041,9 +1140,6 @@
   html:not([data-signed-in='true']) body.outside-room .wn-lobby-heading {
     font-size: clamp(var(--font-size-24), 4vw, 2rem);
   }
-  html:not([data-signed-in='true']) body.outside-room .wn-lobby-point {
-    color: color-mix(in srgb, var(--muted) 64%, var(--text));
-  }
   @media (min-width: 1001px) {
     html:not([data-signed-in='true']) body.outside-room .wn-lobby-heading {
       font-size: var(--font-size-34, 34px);
@@ -1064,24 +1160,38 @@
   #section-tab-media[hidden] {
     display: none;
   }
-  body[data-layout='phone'] .wn-github-label {
-    display: none;
-  }
-  body[data-layout='phone'] .account-actions a.wn-github-link {
-    width: var(--watch-control-height);
-    padding: 0;
+  html:not([data-signed-in='true']) body.outside-room #account .account-actions {
+    gap: 0;
+    margin-inline-end: calc(-1 * var(--space-10));
   }
   @media (max-width: 700px) {
+    /* The public lobby only needs a scrollbar when its content overflows. */
+    html:not([data-signed-in='true']):has(#watch-body.outside-room) {
+      scrollbar-gutter: auto;
+      overflow-y: auto;
+    }
     html:not([data-signed-in='true']) body.outside-room {
       --wn-lobby-inline-padding: var(--space-16);
     }
+    /* The lightweight lobby can resize before the player mounts its layout listeners. */
+    html:not([data-signed-in='true']) body.outside-room main {
+      padding-inline: var(--space-8);
+    }
     html:not([data-signed-in='true']) body.outside-room #account {
+      container-type: inline-size;
+      gap: var(--space-8);
       width: min(100%, 560px);
       margin-inline: auto;
       margin-block-end: var(--space-14);
       padding-inline: calc(var(--wn-lobby-inline-padding) + var(--space-1));
     }
+    @container (max-width: 306px) {
+      html:not([data-signed-in='true']) body.outside-room .wn-brand { gap: var(--space-5); }
+      html:not([data-signed-in='true']) body.outside-room .wn-brand-title { font-size: 17px; }
+      html:not([data-signed-in='true']) body.outside-room .wn-uburoom-wordmark { height: var(--space-16); }
+    }
     html:not([data-signed-in='true']) body.outside-room #stage-lobby {
+      grid-template-columns: minmax(0, 1fr);
       padding-inline: var(--wn-lobby-inline-padding);
     }
     .wn-brand-title {
@@ -1089,13 +1199,6 @@
     }
     .wn-uburoom-wordmark {
       height: 18px;
-    }
-    .wn-github-label {
-      display: none;
-    }
-    .account-actions a.wn-github-link {
-      width: var(--watch-control-height);
-      padding: 0;
     }
     body.outside-room:not(.immersive) .stage:not(:fullscreen) {
       min-height: 0;
@@ -1140,7 +1243,6 @@
     }
   }
   @media (max-width: 370px) {
-    html:not([data-signed-in='true']) #github-link,
     .wn-promo-inner > [data-ubu-icon] {
       display: none;
     }

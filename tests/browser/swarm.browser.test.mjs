@@ -258,6 +258,176 @@ for (const engine of ['Chromium', 'Firefox']) {
       window.plexProbe.state.viewers.every(v => !v.guest && !v.spectating));
   });
 
+  test(engine + ' keeps GitHub inside About and shows the next theme in the header', {
+    skip: SKIP_REASON, timeout: 30000,
+  }, async t => {
+    const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff, {
+      viewport: { width: 390, height: 844 },
+    });
+    t.after(() => ctx.close());
+    await page.goto(server.origin);
+    assert.ok(await page.isHidden('#github-link'));
+    assert.ok(await page.isVisible('#theme-toggle .wn-to-light'));
+    assert.ok(await page.isHidden('#theme-toggle .wn-to-dark'));
+    await page.click('#about-btn');
+    const popup = page.locator('#about-popup');
+    assert.deepEqual(await popup.locator('strong').allTextContents(), ['Video files', 'Plex', 'Privacy']);
+    const link = popup.getByRole('link', { name: 'WatchNight on GitHub' });
+    assert.ok(await link.isVisible());
+    assert.equal(await link.getAttribute('href'), 'https://github.com/radbot44/watchnight');
+    await page.setViewportSize({ width: 320, height: 480 });
+    await link.scrollIntoViewIfNeeded();
+    const box = await link.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.y >= 0 && box.y + box.height <= 480);
+    await page.keyboard.press('Escape');
+    assert.ok(await popup.isHidden());
+    await page.click('#theme-toggle');
+    await page.reload();
+    assert.ok(await page.isVisible('#theme-toggle .wn-to-dark'));
+    assert.ok(await page.isHidden('#theme-toggle .wn-to-light'));
+    await page.locator('#theme-toggle').press('Space');
+    await page.waitForSelector('html[data-theme="dark"] .wn-to-light');
+  });
+
+  test(engine + ' drops a video, confirms sharing and rejoins from a new tab', {
+    skip: SKIP_REASON, timeout: 45000,
+  }, async t => {
+    const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff);
+    t.after(() => ctx.close());
+    let creations = 0;
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/api/rooms')) creations++;
+    });
+    await page.goto(server.origin);
+    assert.ok(await page.isHidden('#last-room'));
+    await page.evaluate(() => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(['text'], 'notes.txt', { type: 'text/plain' }));
+      document.body.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+    });
+    assert.match(await page.innerText('#lobby-error'), /video file/);
+    assert.ok(await page.isHidden('#file-dialog'));
+    await page.setInputFiles('#movie-file', fixtures.small);
+    const name = await page.evaluate(() => {
+      const input = document.getElementById('movie-file');
+      const file = input.files[0];
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(file);
+      input.value = '';
+      const send = type => document.body.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+      send('dragover');
+      if (document.getElementById('file-drop').hidden || send('drop')) throw new Error('Drop was not handled');
+      return file.name;
+    });
+    await page.waitForSelector('#file-dialog[open]');
+    assert.ok(await page.isHidden('#file-drop'));
+    assert.equal(await page.innerText('#file-selected-name'), name);
+    assert.equal(await page.inputValue('#movie-title'), name.replace(/\.[^.]+$/, ''));
+    assert.equal(creations, 0);
+    await page.fill('#movie-title', 'Private screening');
+    await page.uncheck('#file-share-toggle');
+    await page.click('#file-submit');
+    await page.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
+    const url = page.url();
+    assert.equal(creations, 1);
+    await page.close();
+    const next = await ctx.newPage();
+    await next.goto(server.origin);
+    const stored = await next.evaluate(() => JSON.parse(localStorage.getItem('watchnight.lastRoom')));
+    assert.deepEqual(Object.keys(stored).sort(), ['code', 'expiresAt']);
+    assert.equal(stored.code, new URL(url).pathname.slice(3));
+    assert.ok(stored.expiresAt > Date.now() && stored.expiresAt <= Date.now() + 6 * 3600_000);
+    await next.click('#rejoin-room');
+    await next.waitForSelector('#invite-join-panel');
+    assert.equal(next.url(), url);
+    assert.equal(await next.innerText('#invite-file-title'), 'Private screening');
+    assert.ok(await next.isHidden('#invite-copy-summary'));
+    assert.ok(await next.isHidden('#invite-contribute-row'));
+    await joinWithCopy(next, fixtures.small);
+    await next.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
+    await next.click('#room-menu-btn');
+    await next.click('.wn-menu:popover-open .room-tools-item:has-text("Leave room")');
+    await next.waitForSelector('#join-input');
+    assert.ok(await next.isHidden('#last-room'));
+    assert.equal(await next.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
+  });
+
+  test(engine + ' retries temporary invite failures and forgets expired rooms', {
+    skip: SKIP_REASON, timeout: 30000,
+  }, async t => {
+    const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff, {
+      viewport: { width: 360, height: 740 },
+    });
+    t.after(() => ctx.close());
+    const link = server.origin + '/r/abcdef';
+    let attempts = 0;
+    await page.route('**/api/rooms/abcdef', route => {
+      attempts++;
+      if (attempts === 1) return route.fulfill({ status: 503 });
+      if (attempts === 2) return route.abort();
+      if (attempts === 3) return route.fulfill({ json: { exists: true, title: 'Test movie', viewerCount: 1 } });
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto(link);
+    await page.waitForSelector('#invite-retry');
+    assert.equal(page.url(), link);
+    assert.ok(await page.isHidden('#file-start'));
+    assert.ok(await page.isHidden('#plex-signin-btn'));
+    await page.click('#invite-retry');
+    await page.waitForSelector('#invite-retry');
+    assert.equal(page.url(), link);
+    await page.click('#invite-retry');
+    await page.waitForSelector('#stage-lobby[data-invite="plex"]');
+    assert.equal(await page.innerText('#lobby-heading'), 'Test movie');
+    assert.ok(await page.isHidden('#invite-retry'));
+    await page.evaluate(() => localStorage.setItem('watchnight.lastRoom',
+      JSON.stringify({ code: 'abcdef', expiresAt: Date.now() + 60000 })));
+    await page.reload();
+    await page.waitForSelector('#lobby-error');
+    assert.match(await page.innerText('#lobby-error'), /expired/);
+    assert.equal(new URL(page.url()).pathname, '/');
+    assert.ok(await page.isHidden('#invite-retry'));
+    assert.equal(await page.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
+    assert.equal(attempts, 4);
+    // The expired-link lobby must stay centered after a resize and on narrow phones.
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const layout = await page.evaluate(() => {
+        const bounds = id => document.getElementById(id).getBoundingClientRect();
+        const card = bounds('stage-lobby');
+        const about = bounds('about-btn');
+        const theme = bounds('theme-toggle');
+        return {
+          left: card.left, right: innerWidth - card.right,
+          offset: (about.y + about.height / 2) - (theme.y + theme.height / 2),
+        };
+      });
+      assert.equal(layout.left, 8);
+      assert.equal(layout.right, layout.left);
+      assert.ok(Math.abs(layout.offset) < 1, 'Keep the header controls on one line');
+    }
+  });
+
+  test(engine + ' forgets the last room across tabs and expires the shortcut while idle', {
+    skip: SKIP_REASON, timeout: 20000,
+  }, async t => {
+    const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff);
+    t.after(() => ctx.close());
+    const other = await ctx.newPage();
+    await Promise.all([page.goto(server.origin), other.goto(server.origin)]);
+    const save = ms => other.evaluate(ms => localStorage.setItem('watchnight.lastRoom',
+      JSON.stringify({ code: 'abcdef', expiresAt: Date.now() + ms })), ms);
+    await save(60000);
+    await page.click('#forget-room');
+    assert.ok(await page.isHidden('#last-room'));
+    assert.equal(await other.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
+    await save(1200);
+    await page.waitForSelector('#last-room');
+    await page.waitForSelector('#last-room', { state: 'hidden' });
+    assert.equal(await other.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
+  });
+
   test(engine + ' creates a file room and opens audio settings during playback', {
     skip: SKIP_REASON, timeout: 60_000,
   }, async t => {

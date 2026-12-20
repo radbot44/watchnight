@@ -1,4 +1,4 @@
-import { startup, showHome, helpSharePreference, rememberHelpShare } from './startup.js';
+import { startup, showHome, forgetRoom, helpSharePreference, rememberHelpShare } from './startup.js';
 import { SUPPORTS_WEBCODECS, SUPPORTS_DIRECT, FILE_PLAYBACK_HINT, DIRECT_PLAYBACK_HINT } from './file-support.js';
 import { ubunym } from '/shared/ubumfa.mjs';
 
@@ -41,6 +41,52 @@ function loadApp() {
   if (!appPromise) appPromise = import('/app.js');
   return appPromise;
 }
+
+// Intercept file drops even outside the lobby so a browser never replaces a
+// running watch party with a dropped file. Keep text and link drags native.
+function canStartFile() {
+  const lobby = $('stage-lobby');
+  return !lobby.hidden && !lobby.dataset.invite && !lobby.closest('[inert]') &&
+    document.body.classList.contains('outside-room') && !document.querySelector('dialog[open]');
+}
+
+function dragVideo(event) {
+  if (!event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  const allowed = canStartFile() && SUPPORTS_WEBCODECS;
+  $('file-drop').hidden = !allowed;
+  event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+}
+document.addEventListener('dragenter', dragVideo);
+document.addEventListener('dragover', dragVideo);
+document.addEventListener('dragleave', event => {
+  if (!event.relatedTarget) $('file-drop').hidden = true;
+});
+document.addEventListener('drop', async event => {
+  $('file-drop').hidden = true;
+  const { files } = event.dataTransfer;
+  if (!files.length) return;
+  event.preventDefault();
+  if (!canStartFile()) return;
+  const error = $('lobby-error');
+  const file = files[0];
+  const video = file.type.startsWith('video/') ||
+    $('movie-file').accept.split(',').some(ext => ext.startsWith('.') && file.name.toLowerCase().endsWith(ext));
+  if (!SUPPORTS_WEBCODECS || files.length !== 1 || !video) {
+    error.textContent = !SUPPORTS_WEBCODECS ? FILE_PLAYBACK_HINT
+      : files.length !== 1 ? 'Drop one video at a time.' : 'Choose a video file, such as an MP4 or MKV.';
+    error.hidden = false;
+    return;
+  }
+  error.hidden = true;
+  try {
+    const app = await loadApp();
+    if (canStartFile()) app.openFileDialog({ droppedFile: file });
+  } catch {
+    error.textContent = 'Could not open that file. Try choosing it from your device.';
+    error.hidden = false;
+  }
+});
 
 if (document.documentElement.dataset.signedIn) {
   const opening = startup.beginMedia($('library-content'));
@@ -192,30 +238,41 @@ if (document.documentElement.dataset.signedIn) {
     if (!code) {
       if (location.pathname.startsWith('/r/')) {
         history.replaceState(null, '', '/');
-        resetLobby('This room doesn’t exist or has expired.');
+        resetLobby('This invite link is invalid. Check the room code or ask for a new link.');
       } else {
         resetLobby();
       }
       return;
     }
+    const retry = $('invite-retry');
+    const lobby = $('stage-lobby');
+    const heading = $('lobby-heading');
+    const pitch = $('lobby-pitch');
+    lobby.dataset.invite = 'pending';
+    heading.textContent = 'Join the watch party';
+    pitch.hidden = false;
+    pitch.textContent = 'Looking up the room…';
+    invitePanel.hidden = true;
+    retry.hidden = true;
+    $('lobby-error').hidden = true;
     try {
-      const res = await fetch('/api/rooms/' + encodeURIComponent(code));
+      const res = await fetch('/api/rooms/' + encodeURIComponent(code), {
+        cache: 'no-store', signal: AbortSignal.timeout(10000),
+      });
       if (appPromise || seq !== previewSeq) return;
-      if (!res.ok) {
+      if (res.status === 404 || res.status === 410) {
+        forgetRoom(code);
         history.replaceState(null, '', '/');
-        resetLobby('This room doesn’t exist or has expired.');
+        resetLobby('Room not found or expired. Check the code or ask for a new link.');
         return;
       }
-      const { title, viewerCount, file } = await res.json();
+      if (!res.ok) throw new Error('Preview unavailable');
+      const { exists, title, viewerCount, file } = await res.json();
+      if (!exists || !Number.isInteger(viewerCount)) throw new Error('Invalid room preview');
       if (appPromise || seq !== previewSeq) return;
-      const heading = $('lobby-heading');
-      const pitch = $('lobby-pitch');
-      const errEl = $('lobby-error');
-      if (errEl) errEl.hidden = true;
-      if (heading) heading.textContent = 'Join the watch party';
       inviteCode = code;
       inviteFile = file && { ...file, title };
-      $('stage-lobby').dataset.invite = file ? 'file' : title ? 'plex' : 'empty';
+      lobby.dataset.invite = file ? 'file' : title ? 'plex' : 'empty';
 
       if (file && invitePanel) {
         if (pitch) pitch.hidden = true;
@@ -246,12 +303,15 @@ if (document.documentElement.dataset.signedIn) {
         pitch.hidden = false;
         pitch.textContent = (title ? 'Plex · ' : '') + people + ' in the room';
       }
-    } catch {
+    } catch (err) {
       if (seq !== previewSeq || appPromise) return;
-      $('stage-lobby').dataset.invite = 'empty';
-      $('lobby-pitch').textContent = 'Could not preview the room. You can still try to join.';
-      $('plex-signin-btn').after($('file-start'));
-      $('file-start-label').textContent = 'Join as guest';
+      lobby.dataset.invite = 'error';
+      heading.textContent = navigator.onLine ? 'Couldn’t reach the room' : 'You’re offline';
+      pitch.textContent = !navigator.onLine ? 'Reconnect to the internet, then try again.'
+        : err.name === 'TimeoutError' ? 'The room took too long to respond. Try again.'
+        : 'Check your connection or try again in a moment.';
+      retry.hidden = false;
+      retry.onclick = syncInvitePreview;
     }
   }
 

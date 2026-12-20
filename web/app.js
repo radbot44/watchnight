@@ -22,7 +22,7 @@ import { createRoomClient } from './room.js';
 import { panelFor, appendAction } from '/watch-menu.js';
 import { mountUploads, renderTransferSpeeds, renderFileStatus, receiverHint, codecMessage, showCodecError } from '/watch-direct-ui.js';
 import { formatBytes, formatSpeed, formatUploadLimit, mountDirect } from './direct.js';
-import { startup, showHome, helpSharePreference, rememberHelpShare } from './startup.js';
+import { startup, showHome, rememberRoom, forgetRoom, helpSharePreference, rememberHelpShare } from './startup.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PREFS_KEY = 'watchnight.playerPrefs';
@@ -108,7 +108,6 @@ function parseRoomCode(input) {
 mountIconSprite();
 $('account-icon').replaceChildren(icon(document, 'user'));
 setBtn($('signout-btn'), 'logout');
-setBtn($('about-btn'), 'info-circle');
 setBtn($('empty-browse'), 'clapperboard', 'Browse media');
 setBtn($('empty-share'), 'share', 'Invite');
 setBtn($('join-playback'), 'play');
@@ -1939,6 +1938,7 @@ function enterRoom(roomId, { push = true, copy = null, autoReceive = false, cont
   $('room-menu-btn').disabled = false;
   library.setRoom(roomId);
   applyLibraryCatalog();
+  let admitted = false;
   roomClient = createRoomClient({
     roomId,
     displayName: auth.user?.name || guestName || ubunym().fullName,
@@ -1949,6 +1949,10 @@ function enterRoom(roomId, { push = true, copy = null, autoReceive = false, cont
     onDirect: direct.receive,
     onHeartbeat: direct.heartbeat,
     onState: state => {
+      if (!admitted) {
+        admitted = true;
+        rememberRoom(roomId);
+      }
       direct.update(state);
       renderRoomState(state);
       entry.rendered();
@@ -1963,6 +1967,7 @@ function enterRoom(roomId, { push = true, copy = null, autoReceive = false, cont
       showRoomStatus(msg);
     },
     onExit: msg => {
+      forgetRoom(roomId);
       leaveRoom({ push: false });
       history.replaceState(null, '', '/');
       $('lobby-error').textContent = msg;
@@ -2203,6 +2208,7 @@ export async function startSignIn(preOpenedPopup) {
 }
 $('plex-signin-btn').onclick = $('spectator-signin').onclick = () => void startSignIn();
 $('signout-btn').onclick = () => {
+  forgetRoom();
   discovery.abort();
   discovery = new AbortController();
   serversPromise = null;
@@ -2221,7 +2227,8 @@ rollName.onclick = () => { guestInput.value = ubunym().fullName; };
 
 $('file-pick-btn').onclick = () => $('movie-file').click();
 $('file-change-btn').onclick = () => $('movie-file').click();
-$('movie-file').onchange = () => {
+$('movie-file').onchange = updateSelectedFile;
+function updateSelectedFile() {
   const file = $('movie-file').files[0];
   const name = file?.name || '';
   const summary = $('file-selected-summary');
@@ -2237,7 +2244,7 @@ $('movie-file').onchange = () => {
   if (!$('movie-label').hidden && (!title.value.trim() || title.value === title.defaultValue)) {
     title.defaultValue = title.value = name.replace(/\.[^.]+$/, '').slice(0, 180);
   }
-};
+}
 
 let fileDialogMode = 'create';
 function updateFileShareHint() {
@@ -2297,7 +2304,7 @@ export function joinAsGuest({ code, name, copy = null, autoReceive = false, cont
   enterRoom(code, { copy, autoReceive: Boolean(autoReceive), contribute: Boolean(contribute) });
 }
 
-export function openFileDialog({ code = '', media = null, inRoom = false } = {}) {
+export function openFileDialog({ code = '', media = null, inRoom = false, droppedFile = null } = {}) {
   if (!SUPPORTS_WEBCODECS && !code) return showRoomStatus(FILE_PLAYBACK_HINT);
   const dialog = $('file-dialog');
   const form = $('file-form');
@@ -2331,6 +2338,12 @@ export function openFileDialog({ code = '', media = null, inRoom = false } = {})
   if (fileDialogMode === 'copy') $('file-submit').textContent = 'Use this copy';
   else if (fileDialogMode === 'join') $('file-submit').textContent = 'Join room';
   else updateFileShareHint();
+  if (droppedFile && fileDialogMode === 'create') {
+    const transfer = new DataTransfer();
+    transfer.items.add(droppedFile);
+    $('movie-file').files = transfer.files;
+    updateSelectedFile();
+  }
   $('file-error').hidden = true;
   const controller = new AbortController();
   dialog.onclose = () => {
@@ -2456,7 +2469,10 @@ roomMenu($('room-menu-btn'), 'Room options', panel => {
     row.append('Everyone can control', input);
     panel.append(row);
   }
-  appendAction(panel, 'Leave room', 'logout', () => leaveRoom()).classList.add('is-danger');
+  appendAction(panel, 'Leave room', 'logout', () => {
+    forgetRoom(currentRoomId);
+    leaveRoom();
+  }).classList.add('is-danger');
 });
 
 function togglePlay() {

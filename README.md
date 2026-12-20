@@ -4,7 +4,7 @@ WatchNight is a lightweight Cloudflare Workers companion to [uburoom](https://gi
 
 ## Watch a file together
 
-1. Choose **Watch a video file** (or **Watch a file together** when signed in). Keep the suggested guest name, shuffle it, or type your own. Select a video, then check the title your friends will see. **Share this video with the room** is on by default and remembered for this session. Choose **Create & share** or turn sharing off and choose **Create room**.
+1. Drop a video onto the homepage or choose **Watch a video file** (**Watch a file together** when signed in) and select a video. Keep the suggested guest name, shuffle it, or type your own. Check the title your friends will see. **Share this video with the room** is on by default and remembered for this session. Choose **Create & share** or turn sharing off and choose **Create room**. Dropping a file alone never creates a room or shares the video.
 2. Choose **Copy invite link** in the Room card. The adjacent menu has sharing and QR code options. Once someone joins, all three options are under **Invite**.
 3. Friends opening a shared invite can keep the suggested name and choose **Join & watch** to start buffering. To play a local copy, choose **Use my own copy** (or **Choose my video file** when nobody is sharing), select the file and confirm with **Join & watch**.
 4. Check the ready count and press **Play**. By default anyone in the room can play, pause, or seek. The room leader can change **Everyone can control** from the Room `⋯` menu.
@@ -60,7 +60,8 @@ Useful scripts:
 - **Code-only room entry:** Anyone with a valid room code or invite link (`/r/<code>`) can join the room, see the participant list and queue, and use the controls allowed by the room's host setting. Share codes only with people you want in the room.
 - **Per-viewer Plex access:** Sign in with Plex to browse and play Plex titles. Each viewer resolves titles using their own Plex account (from a shared server or their own matching copy). **Join without watching** lets guests view the room without delaying playback. They can sign in from the player to watch in the same room.
 - **No media proxying:** Plex tokens stay in the browser (`localStorage`), and media/metadata requests go directly from the browser to Plex. Queue items stored in the room Durable Object contain only shared title identity and display metadata.
-- **Expiry:** Rooms are reserved via `POST /api/rooms`. Empty rooms expire automatically after 6 hours (`EMPTY_TTL_MS`) via a Durable Object alarm, deleting all stored room, queue, and history state. Unknown or expired room links return to the lobby.
+- **Rejoin last room** opens the usual invite link. The shortcut saves only the room code and expiry time in this browser for up to six hours after joining. Use the × beside the shortcut to forget it on a shared device. Leaving through **Leave room**, signing out or being removed clears it. Pick your local file again if needed.
+- **Expiry:** Rooms are reserved via `POST /api/rooms`. Empty rooms expire automatically after 6 hours (`EMPTY_TTL_MS`) via a Durable Object alarm, deleting all stored room, queue, and history state. Unknown or expired room links return to the lobby. If a guest invite lookup times out or the connection fails, **Try again** checks the same link.
 
 ## Feature boundary with uburoom
 
