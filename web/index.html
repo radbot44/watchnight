@@ -222,8 +222,12 @@
                     </button>
                     <label class="wn-join-label" for="join-input">Have an invite?</label>
                     <form id="join-form" class="wn-join-row">
-                      <input id="join-input" aria-label="Room code or link" type="text" placeholder="Room code or link" autocomplete="off" />
+                      <div class="wn-code-field">
+                        <input id="join-input" aria-label="Room code or link" aria-describedby="join-error" type="text" placeholder="Room code or link" autocomplete="off" autocapitalize="none" spellcheck="false" />
+                        <button type="button" id="join-clear" class="icon-button" aria-label="Clear room code or link"><!--icon:close--></button>
+                      </div>
                       <button class="quiet" type="submit">Join</button>
+                      <p id="join-error" class="wn-error-line" role="alert" hidden></p>
                     </form>
                     <div id="last-room" hidden>
                       <a id="rejoin-room">
@@ -669,6 +673,7 @@
               </h2>
               <span id="room-people-open" class="room-viewer-count"></span>
               <div class="room-header-actions watch-control-group watch-header-actions">
+                <button id="share-invite" class="primary watch-control wn-invite-btn" type="button" hidden></button>
                 <button id="copy-invite" class="primary watch-control wn-invite-btn" type="button" hidden>Copy invite link</button>
                 <button id="room-invite" class="quiet watch-control wn-invite-btn" type="button" aria-label="Invite" aria-haspopup="menu" aria-expanded="false"></button>
                 <button id="room-menu-btn" class="icon-button wn-room-menu-btn" type="button" aria-label="Room options" title="Room options" aria-haspopup="menu" aria-expanded="false"></button>
@@ -681,7 +686,7 @@
                     <div id="room-participants" class="room-participants room-roster" tabindex="0" aria-label="Viewers"></div>
                   </div>
                   <div class="direct-toolbar">
-                    <button id="upload-settings" type="button" hidden>Uploads</button>
+                    <button id="upload-settings" type="button" hidden>Transfers</button>
                     <button id="peer-stop" class="quiet" type="button" hidden>Stop sharing</button>
                   </div>
                 </section>
@@ -701,19 +706,14 @@
       </div>
       <dialog id="file-dialog" class="watch-dialog dialog-small" aria-labelledby="file-heading">
         <form id="file-form">
-          <h2 id="file-heading" tabindex="-1" autofocus>Watch a file together</h2>
-          <div id="guest-label">
-            <label for="guest-name">Your name</label>
-            <div class="guest-name-row">
-              <input id="guest-name" type="text" maxlength="40" autocomplete="nickname" enterkeyhint="done" />
-              <button id="guest-name-roll" class="icon-button" type="button"></button>
-            </div>
-          </div>
+          <header class="wn-file-heading">
+            <h2 id="file-heading" tabindex="-1" autofocus>Watch a video file</h2>
+            <button type="button" id="file-cancel" class="icon-button" aria-label="Close"><!--icon:close--></button>
+          </header>
           <div id="file-fields">
             <div class="wn-file-picker-field">
-              <span id="file-label" class="wn-field-label">Video file</span>
-              <input id="movie-file" type="file" accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*" class="wn-sr-file-input" />
-              <button type="button" id="file-pick-btn" class="quiet wn-file-pick-btn">Choose video file…</button>
+              <input id="movie-file" type="file" accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*" hidden />
+              <button type="button" id="file-pick-btn" class="primary wn-file-pick-btn"><!--icon:folder--><span id="file-label">Choose video file</span></button>
               <button type="button" id="file-selected-summary" class="wn-file-summary" hidden>
                 <span id="file-selected-name" class="wn-file-summary-name"></span>
                 <span id="file-selected-size" class="wn-file-summary-size"></span>
@@ -723,20 +723,24 @@
             <label id="movie-label" hidden>Title shared with the room
               <input id="movie-title" type="text" maxlength="180" placeholder="Movie" enterkeyhint="done" />
             </label>
-            <div id="file-share-row" class="wn-share-toggle-box" hidden>
-              <label class="wn-share-toggle-head">
-                <span class="wn-share-toggle-label">Share this video with the room</span>
-                <input id="file-share-toggle" type="checkbox" role="switch" class="watch-switch" checked />
-              </label>
-              <p id="file-share-hint" class="hint"></p>
+          </div>
+          <div id="guest-label">
+            <label for="guest-name">Your name</label>
+            <div class="guest-name-row">
+              <input id="guest-name" type="text" maxlength="40" autocomplete="nickname" enterkeyhint="done" />
+              <button id="guest-name-roll" class="icon-button" type="button"></button>
             </div>
-            <p id="file-copy-hint" class="hint" hidden>Use the same cut. Your copy stays on this device unless you choose to share it.</p>
           </div>
+          <div id="file-share-row" class="wn-share-toggle-box" hidden>
+            <label class="wn-share-toggle-head">
+              <span class="wn-share-toggle-label">Share this video</span>
+              <input id="file-share-toggle" type="checkbox" role="switch" class="watch-switch" checked />
+            </label>
+            <p id="file-share-hint" class="hint"></p>
+          </div>
+          <p id="file-copy-hint" class="hint" hidden>Use the same cut. Your copy stays on this device unless you choose to share it.</p>
           <p id="file-error" class="wn-error-line" role="alert" hidden></p>
-          <div class="dialog-actions">
-            <button type="button" id="file-cancel" class="quiet">Cancel</button>
-            <button type="submit" id="file-submit" class="primary">Create &amp; share</button>
-          </div>
+          <button type="submit" id="file-submit" class="primary" hidden>Create &amp; share</button>
         </form>
       </dialog>
       <dialog id="room-share-dialog" class="watch-dialog dialog-small" aria-labelledby="room-share-title">

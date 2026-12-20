@@ -1,14 +1,10 @@
-import { startup, showHome, roomPreview, forgetRoom, guestNameField, helpSharePreference, rememberHelpShare } from './startup.js';
+import {
+  startup, showHome, roomPreview, forgetRoom, guestNameField, helpSharePreference, rememberHelpShare,
+  parseRoomCode, bindJoinForm, showJoinError,
+} from './startup.js';
 import { SUPPORTS_WEBCODECS, SUPPORTS_DIRECT, FILE_PLAYBACK_HINT, DIRECT_PLAYBACK_HINT } from './file-support.js';
 
 const $ = id => document.getElementById(id);
-
-function parseRoomCode(input) {
-  const s = String(input || '').trim();
-  const m = /\/r\/([a-z0-9]{6,16})(?:[/?#]|$)/i.exec(s)
-    || /^([a-z0-9]{6,16})$/i.exec(s);
-  return m ? m[1].toLowerCase() : '';
-}
 
 function fmtDuration(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -189,25 +185,15 @@ if (document.documentElement.dataset.signedIn) {
       $('lobby-error').hidden = false;
     }
   };
-  if ($('join-form')) $('join-form').onsubmit = event => {
-    event.preventDefault();
-    const code = parseRoomCode($('join-input').value);
-    if (code) location.assign('/r/' + code);
-    else {
-      $('lobby-error').textContent = 'Enter a valid room code or link.';
-      $('lobby-error').hidden = false;
-    }
-  };
+  bindJoinForm();
 
   function resetLobby(errorMessage = '') {
     const errEl = $('lobby-error');
     inviteFile = undefined;
     inviteCode = '';
     showHome();
-    if (errEl) {
-      errEl.textContent = errorMessage;
-      errEl.hidden = !errorMessage;
-    }
+    if (errEl) errEl.hidden = true;
+    if ($('join-form')) showJoinError(errorMessage);
   }
 
   async function syncInvitePreview() {

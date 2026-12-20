@@ -142,28 +142,30 @@
     gap: var(--space-6);
     min-width: 0;
   }
-  .wn-field-label {
-    font-size: var(--font-size-14);
-    font-weight: 500;
-    color: var(--text);
+  .wn-file-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: -8px -12px 0 0;
   }
-  .wn-sr-file-input {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-    border: 0;
+  #file-cancel, #join-clear {
+    flex: none;
+    background: transparent;
+    width: 44px;
+    height: 44px;
   }
-  .wn-file-pick-btn {
+  #file-cancel:hover, #join-clear:hover { color: var(--text); }
+  #file-cancel svg, #join-clear svg, #file-pick-btn svg { width: 18px; height: 18px; }
+  #file-pick-btn, #file-submit {
+    font-size: 15px;
     width: 100%;
-    justify-content: center;
+    min-height: 44px;
   }
-  .wn-file-pick-btn[hidden] {
-    display: none;
+  #file-pick-btn:not([hidden]) {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: var(--space-8);
   }
   .wn-file-summary {
     display: flex;
@@ -247,16 +249,6 @@
   #file-form h2, #empty-title, .wn-lobby-pitch {
     overflow-wrap: anywhere;
   }
-  #movie-file::file-selector-button {
-    font: inherit;
-    color: var(--text);
-    background: var(--elevated);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-10);
-    padding: var(--space-9) var(--space-12);
-    margin-right: var(--space-8);
-    cursor: pointer;
-  }
   #file-form, #file-fields, #file-form label:not(.wn-share-toggle-head) {
     display: grid;
     gap: var(--space-12);
@@ -272,9 +264,6 @@
   }
   #guest-name-roll {
     flex: none;
-  }
-  #file-form .dialog-actions {
-    justify-content: flex-end;
   }
   #file-form label {
     gap: var(--space-6);
@@ -516,12 +505,26 @@
   .wn-join-row {
     flex: 1 1 220px;
     min-width: 0;
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-8);
   }
-  .wn-join-row input {
-    flex: 1;
+  .wn-code-field {
+    position: relative;
+  }
+  #join-input {
+    width: 100%;
+    min-height: 44px;
     min-width: 0;
+  }
+  #join-input:not(:placeholder-shown) { padding-right: 44px; }
+  #join-clear { position: absolute; top: 0; right: 0; }
+  #join-input:placeholder-shown + #join-clear { display: none; }
+  #join-input[aria-invalid] { border-color: var(--error); }
+  #join-error {
+    grid-column: 1 / -1;
+    text-align: left;
+    font-size: 13px;
   }
   #stage-lobby:not([data-invite]) #last-room:not([hidden]) {
     display: flex;
@@ -941,6 +944,9 @@
     }
   }
   @container queue (max-width: 342px) {
+    body[data-layout='phone'] .queue-header:has(#queue-upload-open:not([hidden])) .queue-up-next {
+      display: none;
+    }
     body.file-view:not([data-layout='phone']) #queue-upload-open .watch-control-label {
       display: none;
     }
@@ -950,6 +956,70 @@
     padding-inline: var(--space-8);
     gap: var(--space-6);
     white-space: nowrap;
+  }
+  /* On phones the tab already labels the Room card. Use that space for
+     direct invite actions until another viewer joins. */
+  body[data-layout='phone'] #options-panel .watch-panel-header:has(#copy-invite:not([hidden])) {
+    .watch-panel-heading, .room-viewer-count { display: none; }
+    .room-header-actions {
+      flex: 1;
+      flex-wrap: nowrap;
+      gap: var(--space-8);
+    }
+    .room-header-actions > button {
+      min-height: 44px;
+      padding-inline: var(--space-6);
+      gap: var(--space-6);
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    #room-menu-btn { width: 44px; }
+    #copy-invite { flex: 1; }
+    #share-invite {
+      flex: 1.2;
+      color: var(--on-primary);
+      background: var(--primary);
+    }
+    #share-invite:not([hidden]) + #copy-invite {
+      background: var(--elevated);
+      color: var(--text);
+    }
+  }
+  body[data-layout='phone'] .direct-toolbar > button {
+    min-height: 44px;
+    padding-inline: var(--space-10);
+  }
+  @container (max-width: 295px) {
+    body[data-layout='phone'] #options-panel .watch-panel-header:has(#copy-invite:not([hidden])) .wn-invite-btn {
+      font-size: 13px;
+    }
+    body[data-layout='phone'] #copy-invite svg { display: none; }
+  }
+  /* The shared queue places Shuffle outside the clear group. Flatten the
+     group for layout so all three actions share a row, even with pagination. */
+  body[data-layout='phone'] #queue-panel {
+    .queue-header-actions:has(#queue-upload-open:not([hidden])) { flex: 1; justify-content: space-between; }
+    #queue-upload-open { min-height: 44px; }
+    .queue-footer:not(:has(button:enabled)), .queue-footer button:disabled { display: none; }
+    .queue-footer:has(button:enabled) {
+      display: grid;
+      grid-template-columns: minmax(44px, 1fr) auto auto;
+      gap: var(--space-6);
+      margin-top: var(--space-12);
+      padding-top: 0;
+    }
+    .queue-footer-actions { display: contents; }
+    .queue-footer button { min-height: 44px; }
+    #queue-shuffle { grid-column: 1; width: 44px; }
+    #queue-clear-history, #queue-clear-queue {
+      padding-inline: var(--space-8);
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    #queue-clear-history { grid-column: 2; }
+    #queue-clear-queue { grid-column: 3; }
+    .queue-load-more-upcoming { grid-column: 1 / -1; order: 1; }
   }
   body.file-view .queue-layout:has(.queue-entry) {
     min-height: 244px;
@@ -1093,7 +1163,7 @@
     border: var(--space-1) solid var(--border);
     border-radius: var(--radius-16);
   }
-  html:not([data-signed-in='true']) body.outside-room :is(.wn-lobby-heading, .wn-lobby-pitch, .wn-error-line) {
+  html:not([data-signed-in='true']) body.outside-room :is(.wn-lobby-heading, .wn-lobby-pitch, #lobby-error) {
     text-align: center;
     text-wrap: balance;
   }
@@ -1113,7 +1183,7 @@
     font-size: 15px;
   }
   #stage-lobby[data-invite='file'] .wn-lobby-actions { margin-top: 0; }
-  html:not([data-signed-in='true']) #join-form button {
+  html:not([data-signed-in='true']) #join-form [type=submit] {
     padding-inline: var(--space-22);
     min-height: var(--space-44);
   }
@@ -1203,6 +1273,8 @@
     margin-inline-end: calc(-1 * var(--space-10));
   }
   @media (max-width: 700px) {
+    #join-input, #guest-name, #invite-guest-name, #movie-title { font-size: 16px; }
+    #guest-name, #guest-name-roll, #movie-title { min-height: 44px; }
     /* The public lobby only needs a scrollbar when its content overflows. */
     html:not([data-signed-in='true']):has(#watch-body.outside-room) {
       scrollbar-gutter: auto;
@@ -1286,6 +1358,7 @@
     }
   }
   @media (max-width: 359px) {
+    #file-form #file-heading { font-size: 17px; }
     html:not([data-signed-in='true']) body.outside-room {
       --wn-lobby-inline-padding: var(--space-12);
     }

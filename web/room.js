@@ -359,7 +359,7 @@ export function createRoomClient({
       if (msg.type === 'kicked' || msg.type === 'unavailable') {
         const reason = msg.type === 'kicked' ? 'You were removed from the room.' : 'Room not found or expired. Check the code or ask for a new link.';
         close(reason);
-        (onExit || onError)?.(reason);
+        (onExit || onError)?.(reason, msg.type);
         return;
       }
       if (msg.type === 'state') {

@@ -6,6 +6,45 @@ import { SUPPORTS_WEBCODECS } from './file-support.js';
 // lobby can finish without downloading the player or contacting Plex.
 export const startup = pageStartup(document);
 
+export function parseRoomCode(input) {
+  const s = String(input || '').trim();
+  const m = /\/r\/([a-z0-9]{6,16})(?:[/?#]|$)/i.exec(s)
+    || /^([a-z0-9]{6,16})$/i.exec(s);
+  return m ? m[1].toLowerCase() : '';
+}
+
+export function showJoinError(message = '') {
+  const field = document.getElementById('join-input');
+  const error = document.getElementById('join-error');
+  if (message) field.setAttribute('aria-invalid', 'true');
+  else field.removeAttribute('aria-invalid');
+  error.hidden = !message;
+  error.textContent = message;
+}
+
+// The lazy player takes over navigation after it loads. Both entry points
+// validate identically and leave unrelated lobby errors alone while editing.
+export function bindJoinForm(join) {
+  const form = document.getElementById('join-form');
+  if (!form) return;
+  const field = document.getElementById('join-input');
+  field.oninput = () => showJoinError();
+  document.getElementById('join-clear').onclick = () => {
+    field.value = '';
+    showJoinError();
+    field.focus();
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    const code = parseRoomCode(field.value);
+    document.getElementById('lobby-error').hidden = true;
+    if (!code) return showJoinError('Enter the full room code or invite link.');
+    showJoinError();
+    if (join) join(code);
+    else location.assign('/r/' + code);
+  };
+}
+
 const lastRoomKey = 'watchnight.lastRoom';
 const lastRoomLifetime = 6 * 60 * 60 * 1000;
 let expiryTimer;
@@ -116,7 +155,7 @@ function renderLastRoom() {
   document.getElementById('forget-room').onclick = event => {
     forgetRoom(entry.code);
     // Keep keyboard navigation nearby without opening a touch keyboard.
-    if (event.detail === 0) document.querySelector('#join-form button').focus();
+    if (event.detail === 0) document.querySelector('#join-form [type=submit]').focus();
   };
   expiryTimer = setTimeout(renderLastRoom, remaining);
   if (changed) {

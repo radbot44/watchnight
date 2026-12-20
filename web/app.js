@@ -24,7 +24,7 @@ import { mountUploads, renderTransferSpeeds, renderFileStatus, receiverHint, cod
 import { formatBytes, formatSpeed, formatUploadLimit, mountDirect } from './direct.js';
 import {
   startup, showHome, rememberRoom, rememberDeparture, hideLastRoom, forgetRoom, guestNameField,
-  suggestedTextField, helpSharePreference, rememberHelpShare,
+  suggestedTextField, helpSharePreference, rememberHelpShare, parseRoomCode, bindJoinForm, showJoinError,
 } from './startup.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -101,13 +101,6 @@ function fmtTime(sec) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
 }
 
-function parseRoomCode(input) {
-  const s = String(input || '').trim();
-  const m = /\/r\/([a-z0-9]{6,16})(?:[/?#]|$)/i.exec(s)
-    || /^([a-z0-9]{6,16})$/i.exec(s);
-  return m ? m[1].toLowerCase() : '';
-}
-
 mountIconSprite();
 $('account-icon').replaceChildren(icon(document, 'user'));
 setBtn($('signout-btn'), 'logout');
@@ -131,9 +124,16 @@ $('lobby-room-symbol').replaceChildren(icon(document, 'armchair-2'));
 setBtn($('library-top'), 'arrow-bar-to-up', 'Back to top');
 const inviteButton = $('room-invite');
 const copyInvite = $('copy-invite');
+const shareInvite = $('share-invite');
+setBtn(shareInvite, 'share', 'Share invite');
 function showInviteActions(solo) {
-  if (copyInvite.hidden === !solo && inviteButton.hasChildNodes()) return;
+  const directShare = solo && PHONE_MQ.matches;
+  if (copyInvite.hidden === !solo && inviteButton.hidden === directShare && inviteButton.hasChildNodes()) return;
   copyInvite.hidden = !solo;
+  inviteButton.hidden = directShare;
+  shareInvite.hidden = !directShare || !navigator.share;
+  if (directShare) setBtn(copyInvite, 'copy', 'Copy link');
+  else copyInvite.textContent = 'Copy invite link';
   inviteButton.classList.toggle('wn-more-invites', solo);
   inviteButton.setAttribute('aria-label', solo ? 'More invite options' : 'Invite');
   if (solo) inviteButton.replaceChildren(icon(document, 'chevron-down'));
@@ -621,6 +621,7 @@ mountSidebar();
 
 function syncLayoutMode() {
   document.body.dataset.layout = PHONE_MQ.matches ? 'phone' : 'desktop';
+  showInviteActions(!copyInvite.hidden);
   document.body.dataset.tabs = SINGLE_COL_MQ.matches ? 'on' : 'off';
   applySectionTab(activeSection);
 }
@@ -849,6 +850,7 @@ const renderUploads = mountUploads(direct, $('upload-settings'), $('peer-stop'),
   rememberHelpShare(enabled);
   $('empty-contribute-toggle').checked = enabled;
 });
+uburoomControls.content($('upload-settings'), { label: 'Transfers', icon: 'adjustments-horizontal', responsive: false });
 globalThis.window && (globalThis.window.watchNightDiagnostics = () => direct.getDiagnostics());
 
 function useCopy(copy) {
@@ -1932,6 +1934,7 @@ function enterRoom(roomId, { push = true, copy = null, autoReceive = false, cont
   if (autoReceive) direct.setReceiveConsent(true, { connectNow: false, contribute: Boolean(contribute) });
   const entry = startup.enterRoom();
   roomWork.signal.addEventListener('abort', entry.cancel, { once: true });
+  showJoinError();
   $('lobby-error').hidden = true;
   if (push && location.pathname !== `/r/${roomId}`) history.pushState(null, '', `/r/${roomId}`);
   document.body.classList.remove('outside-room');
@@ -1971,10 +1974,11 @@ function enterRoom(roomId, { push = true, copy = null, autoReceive = false, cont
       entry.cancel();
       showRoomStatus(msg);
     },
-    onExit: msg => {
+    onExit: (msg, reason) => {
       forgetRoom(roomId);
       leaveRoom({ push: false });
       history.replaceState(null, '', '/');
+      if (reason === 'unavailable') return showJoinError(msg);
       $('lobby-error').textContent = msg;
       $('lobby-error').hidden = false;
     },
@@ -2238,14 +2242,12 @@ $('movie-file').onchange = updateSelectedFile;
 function updateSelectedFile() {
   const file = $('movie-file').files[0];
   const name = file?.name || '';
-  const summary = $('file-selected-summary');
-  const pickBtn = $('file-pick-btn');
-  if (summary) {
-    summary.hidden = !file;
-    $('file-selected-name').textContent = name;
-    $('file-selected-size').textContent = file ? formatBytes(file.size) : '';
-  }
-  if (pickBtn) pickBtn.hidden = Boolean(file);
+  $('file-selected-summary').hidden = !file;
+  $('file-selected-name').textContent = name;
+  $('file-selected-size').textContent = file ? formatBytes(file.size) : '';
+  $('file-pick-btn').hidden = Boolean(file);
+  $('file-submit').hidden = !file && fileDialogMode !== 'join';
+  $('file-error').hidden = true;
   $('movie-label').hidden = !file || fileDialogMode === 'copy';
   if (!$('movie-label').hidden && (!movieTitle.value.trim() || titleField.isSuggested())) {
     titleField.set(name.replace(/\.[^.]+$/, '').slice(0, movieTitle.maxLength));
@@ -2256,7 +2258,7 @@ let fileDialogMode = 'create';
 function updateFileShareHint() {
   const on = !$('file-share-row').hidden && $('file-share-toggle').checked;
   $('file-share-hint').textContent = on
-    ? 'Viewers can download this video and send parts to others in the room. They may see your IP address.'
+    ? 'Viewers can download this video and share it with others in the room. They may see your IP address.'
     : 'Stays on this device. Others will need their own copy.';
   if (fileDialogMode === 'create') $('file-submit').textContent = on ? 'Create & share' : 'Create room';
   else if (fileDialogMode === 'add') $('file-submit').textContent = on ? 'Add & share' : 'Add file';
@@ -2320,16 +2322,12 @@ export function openFileDialog({ code = '', media = null, inRoom = false, droppe
   const canShareInDialog = Boolean(
     isAddingNew && direct.capable && (!inRoom || st?.you?.canChooseMedia),
   );
-  $('file-heading').textContent = media?.title || (inRoom ? 'Add file' : code ? 'Join as guest' : 'Watch a file together');
+  $('file-heading').textContent = media?.title || (inRoom ? 'Add file' : code ? 'Join as guest' : 'Watch a video file');
   $('guest-label').hidden = inRoom || Boolean(auth.user);
   if (!$('guest-label').hidden) dialogName.reset();
   $('file-fields').hidden = !SUPPORTS_WEBCODECS || Boolean(code);
-  $('file-label').textContent = media ? 'Your copy' : 'Video file';
-  $('file-pick-btn').textContent = media ? 'Choose your copy…' : 'Choose video file…';
-  $('file-pick-btn').hidden = false;
+  $('file-label').textContent = media ? 'Choose your copy' : 'Choose video file';
   $('movie-file').required = !code;
-  $('movie-label').hidden = true;
-  $('file-selected-summary').hidden = true;
   fileDialogMode = inRoom ? (media ? 'copy' : 'add') : code ? 'join' : 'create';
   $('file-share-row').hidden = !canShareInDialog;
   $('file-copy-hint').hidden = canShareInDialog || $('file-fields').hidden;
@@ -2341,15 +2339,12 @@ export function openFileDialog({ code = '', media = null, inRoom = false, droppe
     const transfer = new DataTransfer();
     transfer.items.add(droppedFile);
     $('movie-file').files = transfer.files;
-    updateSelectedFile();
   }
-  $('file-error').hidden = true;
+  updateSelectedFile();
   const controller = new AbortController();
   dialog.onclose = () => {
     controller.abort();
     form.reset();
-    $('file-selected-summary').hidden = true;
-    $('file-pick-btn').hidden = false;
   };
   form.onsubmit = async event => {
     event.preventDefault();
@@ -2410,18 +2405,10 @@ $('create-room-btn').onclick = async () => {
     btn.disabled = false;
   }
 };
-$('join-form').onsubmit = e => {
-  e.preventDefault();
-  const code = parseRoomCode($('join-input').value);
-  if (!code) {
-    $('lobby-error').textContent = 'Enter a valid room code or link.';
-    $('lobby-error').hidden = false;
-    return;
-  }
-  $('lobby-error').hidden = true;
+bindJoinForm(code => {
   if (auth.user) enterRoom(code);
   else location.assign('/r/' + code);
-};
+});
 $('brand-btn').onclick = () => { if (currentRoomId) leaveRoom(); };
 $('room-reconnect').onclick = () => roomClient?.reconnect();
 $('empty-browse').onclick = focusLibrary;
@@ -2438,21 +2425,32 @@ async function copyRoomLink(trigger) {
   }
 }
 copyInvite.onclick = () => void copyRoomLink(copyInvite);
+async function shareRoomLink(trigger) {
+  const roomId = currentRoomId;
+  if (!roomId) return;
+  try {
+    await navigator.share({ title: 'WatchNight', url: location.origin + '/r/' + roomId });
+  } catch (error) {
+    if (error?.name !== 'AbortError' && currentRoomId === roomId) void shareDialog.open(roomId, trigger);
+  }
+}
+shareInvite.onclick = () => void shareRoomLink(shareInvite);
 
 for (const trigger of [inviteButton, $('empty-share')]) {
   roomMenu(trigger, 'Invite to room', panel => {
-    const url = `${location.origin}/r/${currentRoomId}`;
     if (trigger !== inviteButton || copyInvite.hidden) {
       appendAction(panel, 'Copy invite link', 'copy', () => copyRoomLink(trigger));
     }
-    if (navigator.share) appendAction(panel, 'Share…', 'share', () =>
-      navigator.share({ title: 'WatchNight', url }).catch(() => {}));
+    if (navigator.share) appendAction(panel, 'Share…', 'share', () => shareRoomLink(trigger));
     appendAction(panel, 'Link & QR code…', 'external-link', () => shareDialog.open(currentRoomId, trigger));
   });
 }
 
 roomMenu($('room-menu-btn'), 'Room options', panel => {
   const st = roomClient?.getState();
+  if (inviteButton.hidden) {
+    appendAction(panel, 'Link & QR code…', 'external-link', () => shareDialog.open(currentRoomId, $('room-menu-btn')));
+  }
   if (st?.you?.isCreator) {
     const row = document.createElement('label');
     row.className = 'direct-setting';
@@ -2543,8 +2541,7 @@ export function startWatch(pending) {
   }
   if (initialRoomId) enterRoom(initialRoomId, { push: false });
   else if (location.pathname.startsWith('/r/')) {
-    $('lobby-error').textContent = 'Enter a valid room code or link.';
-    $('lobby-error').hidden = false;
+    showJoinError('Enter the full room code or invite link.');
   }
   void initPlexServers(pending);
 }

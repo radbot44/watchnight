@@ -323,11 +323,18 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.tap('#file-start');
     await page.waitForSelector('#file-dialog[open]');
     assert.deepEqual(await page.evaluate(() => window.fileFocus), ['file-heading']);
+    assert.ok(await page.isHidden('#file-submit'));
+    assert.ok(await page.isVisible('#file-share-hint'));
+    assert.ok((await page.locator('#file-pick-btn').boundingBox()).y < (await page.locator('#guest-name').boundingBox()).y);
+    await page.tap('#file-cancel');
+    await page.tap('#file-start');
+    await page.waitForSelector('#file-dialog[open]');
     const picker = page.waitForEvent('filechooser');
     await page.tap('#file-pick-btn');
     const longName = 'Screening'.repeat(16) + '.mp4';
     await (await picker).setFiles({ name: longName, mimeType: 'video/mp4', buffer: Buffer.from('preview') });
     await page.waitForSelector('#file-selected-summary');
+    assert.ok(await page.isVisible('#file-submit'));
     assert.ok(await page.locator('#file-dialog').evaluate(d => d.scrollWidth <= d.clientWidth));
     const change = page.waitForEvent('filechooser');
     await page.tap('#file-selected-name');
@@ -363,6 +370,17 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.tap('#invite-join-without');
     await page.waitForSelector('.room-person', { state: 'attached' });
     await page.goto(server.origin);
+    await page.fill('#join-input', 'WAT');
+    await page.tap('#join-form [type=submit]');
+    await page.waitForSelector('#join-error');
+    assert.equal(await page.getAttribute('#join-input', 'aria-invalid'), 'true');
+    assert.ok((await page.locator('#join-error').boundingBox()).y < (await page.locator('#last-room').boundingBox()).y);
+    await page.fill('#join-input', 'WATCH');
+    assert.ok(await page.isHidden('#join-error'));
+    assert.equal(await page.getAttribute('#join-input', 'aria-invalid'), null);
+    await page.tap('#join-clear');
+    assert.equal(await page.inputValue('#join-input'), '');
+    assert.ok(await page.isHidden('#join-clear'));
     await page.tap('#forget-room');
     assert.ok(await page.isHidden('#last-room'));
     assert.equal(await page.locator('#join-input:focus').count(), 0);
@@ -370,6 +388,73 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.tap('#guest-name');
     assert.equal(await page.inputValue('#guest-name'), 'Sam');
     assert.equal(await selected('#guest-name'), '');
+  });
+
+  test(engine + ' fits mobile invites and enabled queue actions on one line at 320px', {
+    skip: SKIP_REASON, timeout: 60000,
+  }, async t => {
+    const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff, {
+      viewport: { width: 320, height: 568 },
+    });
+    t.after(() => ctx.close());
+    page.setDefaultTimeout(12000);
+    // Simulate a cancelled share sheet and a phone without native sharing.
+    await page.addInitScript(native => Object.defineProperty(navigator, 'share', {
+      value: native ? async data => {
+        window.sharedInvite = data.url;
+        throw new DOMException('Cancelled', 'AbortError');
+      } : undefined,
+    }), engine === 'Chromium');
+    async function sameRow(selector, count) {
+      const boxes = await page.locator(selector).evaluateAll(elements =>
+        elements.map(el => el.getBoundingClientRect().toJSON()));
+      assert.equal(boxes.length, count);
+      for (const box of boxes) {
+        assert.equal(box.y, boxes[0].y);
+        assert.ok(box.x >= 0 && box.right <= 320 && box.height >= 44);
+      }
+    }
+    await page.goto(server.origin);
+    await page.click('#file-start');
+    await page.waitForSelector('#file-dialog[open]');
+    await addFileInDialog(page, fixtures.small, 'First', { share: false });
+    await page.waitForSelector('#copy-invite');
+    await sameRow('.room-header-actions > button:visible', engine === 'Chromium' ? 3 : 2);
+    if (engine === 'Chromium') {
+      await page.click('#share-invite');
+      assert.equal(await page.evaluate(() => window.sharedInvite), page.url());
+      assert.ok(await page.isHidden('#room-share-dialog'));
+    }
+    await page.click('#room-menu-btn');
+    await page.locator('.wn-menu:popover-open').getByText('Link & QR code…').click();
+    await page.waitForSelector('#room-share-dialog[open]');
+    await page.click('#room-share-dismiss');
+    assert.equal(await page.innerText('#upload-settings'), 'Transfers');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForSelector('#room-invite');
+    assert.ok(await page.isHidden('#share-invite'));
+    assert.equal(await page.innerText('#copy-invite'), 'Copy invite link');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.waitForSelector('#room-invite', { state: 'hidden' });
+    await page.click('#section-tab-queue');
+    assert.ok(await page.isHidden('.queue-footer'));
+    for (const title of ['Second', 'Third', 'Fourth']) {
+      await page.click('#queue-upload-open');
+      await page.waitForSelector('#file-dialog[open]');
+      await addFileInDialog(page, fixtures.small, title, { share: false });
+      await page.locator('.queue-entry').filter({ hasText: title }).waitFor({ state: 'attached' });
+      if (title === 'Second') {
+        assert.ok(await page.isVisible('#queue-clear-queue'));
+        assert.ok(await page.isHidden('#queue-clear-history'));
+        assert.ok(await page.isHidden('#queue-shuffle'));
+      }
+    }
+    await page.click('.queue-current-skip');
+    await page.waitForSelector('#queue-clear-history:enabled');
+    await sameRow('.queue-footer button:visible', 3);
+    const add = await page.locator('#queue-upload-open').boundingBox();
+    const auto = await page.locator('#queue-autoplay').boundingBox();
+    assert.ok(auto.y >= add.y && auto.y < add.y + add.height);
   });
 
   test(engine + ' drops a video, confirms sharing and rejoins from a new tab', {
@@ -482,8 +567,8 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.evaluate(() => localStorage.setItem('watchnight.lastRoom',
       JSON.stringify({ code: 'abcdef', expiresAt: Date.now() + 60000 })));
     await page.reload();
-    await page.waitForSelector('#lobby-error');
-    assert.match(await page.innerText('#lobby-error'), /expired/);
+    await page.waitForSelector('#join-error');
+    assert.match(await page.innerText('#join-error'), /expired/);
     assert.equal(new URL(page.url()).pathname, '/');
     assert.ok(await page.isHidden('#invite-retry'));
     assert.equal(await page.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
