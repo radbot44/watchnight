@@ -8,7 +8,7 @@ import { shortcutHelp } from '/watch-shortcuts.js';
 import * as uburoomPopover from '/watch-popover.js';
 import * as uburoomQueueUI from '/watch-queue-ui.js';
 import * as uburoomToasts from '/watch-toasts.js';
-import { QUEUE_UNDO_MS } from '/shared/queue-rules.mjs';
+import { QUEUE_UNDO_RETENTION_MS } from '/shared/queue-rules.mjs';
 import * as uburoomShare from '/watch-share.js';
 import { formatSubtitleOffset, normalizeSubtitleOffset, parseSubtitleText, uburoomSubtitles } from '/watch-subtitles.js';
 import { mount as mountLibrary } from '/watch-library.js';
@@ -569,7 +569,7 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
       if (result.undoable && copies.length) {
         const held = { revision: result.queueRevision, copies: copies.map(copy => ({ ...copy, shareConsent: false })) };
         removedCopies = held;
-        setTimeout(() => { if (removedCopies === held) removedCopies = undefined; }, QUEUE_UNDO_MS + 3000);
+        setTimeout(() => { if (removedCopies === held) removedCopies = undefined; }, QUEUE_UNDO_RETENTION_MS);
       } else if ((sub === 'undoRemove' || sub === 'undoEdit') && saved && saved.revision === params.args.expectedRevision) {
         removedCopies = undefined;
         for (const copy of saved.copies) bindCopy(copy);

@@ -305,8 +305,17 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await highlighted.getAttribute('data-entry-id'), before[2]);
     assert.ok(await highlighted.evaluate(el => el === document.activeElement));
     await highlighted.waitFor({ state: 'detached' });
-    await rows.nth(1).locator('.queue-action-remove').click();
+    // A second editor changes the queue while the first is deciding whether to clear it.
+    await page.click('#queue-clear-queue');
+    await page.waitForSelector('#room-confirm-dialog[open]');
+    const peerRow = peer.locator('#queue-upcoming-list .queue-entry').nth(1);
+    await peerRow.hover();
+    await peerRow.locator('.queue-action-remove').click();
     await rows.nth(2).waitFor({ state: 'detached' });
+    await page.click('#room-confirm-yes');
+    await page.locator('.watch-popover.state-error.visible').filter({ hasText: 'queue changed' }).waitFor();
+    assert.deepEqual(await ids(), [before[0], before[2]]);
+    assert.equal(await peer.evaluate(() => window.plexProbe.state.queueSummary.pendingCount), 2);
     await rows.nth(1).locator('.queue-action-remove').click();
     await rows.nth(1).waitFor({ state: 'detached' });
     await page.click('#section-tab-media');
@@ -549,6 +558,7 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await playNext.count(), 1);
     const titles = page.locator('#queue-upcoming-list .queue-entry-title');
     const original = await titles.allTextContents();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
     await sameRow('#queue-up-next:visible, #queue-upload-open:visible', 2);
     await page.locator('#queue-up-next').press('Enter');
     await page.waitForFunction(() =>
@@ -589,11 +599,14 @@ for (const engine of ['Chromium', 'Firefox']) {
     const add = await page.locator('#queue-upload-open').boundingBox();
     const auto = await page.locator('#queue-autoplay').boundingBox();
     assert.ok(auto.y >= add.y && auto.y < add.y + add.height);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.click('#queue-clear-history');
     assert.equal(await page.innerText('#room-confirm-title'), 'Clear 1 history entry?');
     assert.equal(await page.innerText('#room-confirm-yes'), 'Clear history');
     await page.click('#room-confirm-yes');
-    await page.locator('[data-toast="queue-undo"]').filter({ hasText: 'History cleared' }).waitFor();
+    const historyNotice = page.locator('[data-toast="queue-undo"]').filter({ hasText: 'History cleared' });
+    await historyNotice.waitFor();
+    assert.equal(await historyNotice.locator('.watch-toast-countdown').count(), 0);
     await page.keyboard.press('Control+z');
     await page.waitForSelector('#queue-clear-history:enabled');
   });
