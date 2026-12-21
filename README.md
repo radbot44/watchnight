@@ -17,6 +17,8 @@ In a file room, drop a video anywhere on the page or choose **Add file** in Queu
 
 File playback uses the pinned uburoom queue, history, and Auto-play controls. WatchNight shares the title and runtime for each entry and associates local copies and caches with its room-scoped ID. Plex titles still require individual Plex access.
 
+Remove an upcoming video by mistake? Choose **Undo** within five seconds, before anyone changes the queue. The video returns to its original position. Sharing stays off until you choose to share it again. Hover over or tap the finish time to see how much playback is left and how many videos it includes. Press `?` for keyboard shortcuts.
+
 ## Changing playback during a watch
 
 When you change Plex quality or a transcoded audio track, your current stream continues while the new one loads and catches up to the room. The player shows progress and any failure in fullscreen and in settings. You can retry the same option. Your friend keeps their own playback settings. Preparing a change can briefly require two streams from your Plex server. WatchNight retries temporary failures when releasing the old stream.

@@ -379,6 +379,51 @@ test('electing a live cohost continues playback but never undoes a pause', async
   }
 });
 
+test('undo on the end screen brings back Up next without restarting its cancelled countdown', async t => {
+  const host = await join(t, await createRoom());
+  const item = { file: { title: 'Clip', durationMs: 2000 } };
+  await host.command('queue.add', { item });
+  await host.command('queue.add', { item });
+  const { mediaVersion, readinessVersion } = host.state;
+  const started = host.receive(m => m.type === 'state' && m.state?.paused === false);
+  host.send({ type: 'ready', mediaVersion, readinessVersion, ready: true });
+  assert.ok((await host.command('media.toggle')).ok);
+  await started;
+  const ended = host.receive(m => m.type === 'state' && m.ending?.completed);
+  host.send({ type: 'ended', mediaVersion });
+  const { ending, queueSummary } = await ended;
+  const entryId = ending.next.id;
+  const removed = await host.command('queue.remove', { entryId, role: 'upcoming', expectedRevision: queueSummary.queueRevision });
+  assert.equal(host.state.ending.state, 'finished');
+  assert.ok((await host.command('queue.undoRemove', { entryId, expectedRevision: removed.queueRevision })).ok);
+  assert.equal(host.state.ending.state, 'upNext');
+  assert.equal(host.state.ending.next.id, entryId);
+  assert.ok(!host.state.ending.countdown);
+});
+
+test('undo belongs to the remover, restores rank once and leaves sharing stopped', async t => {
+  const id = await createRoom();
+  const host = await join(t, id);
+  const viewer = await join(t, id);
+  const add = () => host.command('queue.add', { item: { file: { title: 'Episode', durationMs: 120000, share: true } } });
+  await add();
+  const second = await add();
+  await add();
+  const before = await host.command('queue.list');
+  assert.ok(second.shareId && host.state.directShares.some(share => share.id === second.shareId));
+  const entryId = before.items[0].id;
+  const removed = await host.command('queue.remove', { entryId, role: 'upcoming', expectedRevision: before.queueRevision });
+  assert.equal(removed.undoable, true);
+  const args = { entryId, expectedRevision: removed.queueRevision };
+  assert.equal((await viewer.command('queue.undoRemove', args)).ok, false);
+  assert.equal((await host.command('queue.undoRemove', args)).ok, true);
+  const after = await host.command('queue.list');
+  assert.deepEqual(after.items, before.items);
+  assert.ok(!host.state.directShares.some(share => share.id === second.shareId));
+  assert.equal(after.items[0].fileId, second.fileId);
+  assert.equal((await host.command('queue.undoRemove', { ...args, expectedRevision: after.queueRevision })).ok, false);
+});
+
 test('file queue keeps distinct copies through reorder, advance and replay', async t => {
   const id = await createRoom();
   const host = await join(t, id);

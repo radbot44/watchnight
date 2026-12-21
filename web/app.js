@@ -4,8 +4,11 @@ import { icon, volumeName } from '/icons.js';
 import * as uburoomControls from '/watch-controls.js';
 import * as uburoomPlayback from '/playback-policy.js';
 import * as uburoomPlayerUI from '/watch-player-ui.js';
+import { shortcutHelp } from '/watch-shortcuts.js';
 import * as uburoomPopover from '/watch-popover.js';
 import * as uburoomQueueUI from '/watch-queue-ui.js';
+import * as uburoomToasts from '/watch-toasts.js';
+import { QUEUE_UNDO_MS } from '/shared/queue-rules.mjs';
 import * as uburoomShare from '/watch-share.js';
 import { formatSubtitleOffset, normalizeSubtitleOffset, parseSubtitleText, uburoomSubtitles } from '/watch-subtitles.js';
 import { mount as mountLibrary } from '/watch-library.js';
@@ -165,6 +168,7 @@ let activeResolved = null;
 let guestName = '';
 // A replay or restore gets a new queue entry ID but retains its fileId.
 const localCopies = new Map();
+let removedCopy;
 const filePages = new Map();
 const SHARE_PREF_KEY = 'watchnight.shareWithRoom';
 let sessionSharePref = (() => {
@@ -509,6 +513,7 @@ function fileById(id) {
 }
 
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
+  toasts: uburoomToasts.create($('watch-toasts'), { stage: $('stage') }),
   startup,
   request: async (name, params = {}, opts = {}) => {
     const st = roomClient?.getState();
@@ -536,7 +541,24 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
     if (name === 'room.queue.command') {
       const sub = params.args?.action;
       if (!sub) throw new Error('Missing queue action.');
-      return roomClient.requestCommand(`queue.${sub}`, params.args, opts);
+      if (sub !== 'remove' && sub !== 'undoRemove') return roomClient.requestCommand(`queue.${sub}`, params.args, opts);
+      const client = roomClient;
+      const entryId = params.args.entryId;
+      const entry = filePages.get('room.queue')?.items.find(item => item.id === entryId);
+      const copy = entry && localCopies.get(entry.fileId);
+      const saved = removedCopy;
+      const result = await client.requestCommand(`queue.${sub}`, params.args, opts);
+      if (client !== roomClient) return result;
+      // Hold only this browser's own copy for Undo. Sharing always requires fresh consent.
+      if (sub === 'remove' && result.undoable && copy) {
+        const held = { entryId, revision: result.queueRevision, copy: { ...copy, shareConsent: false } };
+        removedCopy = held;
+        setTimeout(() => { if (removedCopy === held) removedCopy = undefined; }, QUEUE_UNDO_MS + 3000);
+      } else if (sub === 'undoRemove' && saved?.entryId === entryId && saved.revision === params.args.expectedRevision) {
+        removedCopy = undefined;
+        bindCopy(saved.copy);
+      }
+      return result;
     }
     if (name === 'room.history.command') {
       const sub = params.args?.action;
@@ -1919,6 +1941,7 @@ function teardownRoom({ renderOutside = true } = {}) {
   roomClient = null;
   currentRoomId = null;
   localCopies.clear();
+  removedCopy = undefined;
   filePages.clear();
   startup.cancel('queue');
   resetMedia();
@@ -2522,6 +2545,7 @@ document.addEventListener('fullscreenchange', () => {
 // Keyboard shortcuts matching uburoom (active in both main document and Document PiP)
 function handleStageKeydown(e) {
   if (!currentRoomId || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === '?' && shortcutHelp(e, { alternatePlayback: true, search: Boolean(auth.user && !fileSession(roomClient?.getState())) })) return;
   if ((!auth.user || roomClient?.getState()?.media?.fileId) && !watchPlayer.getLocalFile()) return;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.target?.isContentEditable) return;
   if (document.querySelector('dialog[open], :popover-open') || pipWindow?.document?.querySelector('dialog[open], :popover-open')) return;

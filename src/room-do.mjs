@@ -1,4 +1,4 @@
-import { ENDING_COUNTDOWN_MS, endingState, historyReplayPlan } from '../upstream/uburoom/shared/queue-rules.mjs';
+import { ENDING_COUNTDOWN_MS, endingState, historyReplayPlan, rememberQueueRemoval, takeQueueRemoval } from '../upstream/uburoom/shared/queue-rules.mjs';
 import { queueExtension, queueWrite, restoreQueue } from './queue.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import { sanitizeDirectIceServers, validDirectSdp } from '../upstream/uburoom/shared/direct-file.mjs';
@@ -1355,6 +1355,30 @@ export class RoomDurableObject extends DurableObject {
           replyOk({ queueRevision: room.queueRevision });
           return;
         }
+        if (action === 'queue.undoRemove') {
+          if (!Policy.allowed(room, actor.userId, 'editQueue')) {
+            replyErr('Room queue permission required.', 403);
+            return;
+          }
+          let restored = false;
+          await this.changeQueue(draft => {
+            if (draft.queueRevision !== args.expectedRevision || draft.queue.length >= MAX_QUEUE) return;
+            const saved = takeQueueRemoval(room, actor.userId, args.entryId, draft.queueRevision);
+            if (!saved) return;
+            // Restore the occurrence only. Removed sharing grants stay revoked.
+            draft.queue.splice(saved.rank, 0, saved.item);
+            // Removing the final upcoming entry cancels any countdown. Put the
+            // end card back in manual Up next without restarting playback.
+            if (draft.ending?.state === 'finished') draft.ending = { ...draft.ending, state: 'upNext' };
+            this.syncEndingWithQueue(draft);
+            draft.queueRevision++;
+            draft.revision++;
+            restored = true;
+          });
+          if (!restored) { replyErr('This removal can no longer be undone.', 409); return; }
+          replyOk({ queueRevision: room.queueRevision });
+          return;
+        }
         if (action === 'queue.remove') {
           if (!Policy.allowed(this.room, actor.userId, 'editQueue')) {
             replyErr('Room queue permission required.', 403);
@@ -1364,6 +1388,7 @@ export class RoomDurableObject extends DurableObject {
           if (revErr) { replyErr(revErr, 409); return; }
           const id = safeStr(args.entryId || args.id, 32);
           const role = safeStr(args.role, 24);
+          let removed;
           let err = '';
           let errStatus = 404;
           await this.changeQueue(room => {
@@ -1380,7 +1405,8 @@ export class RoomDurableObject extends DurableObject {
             if (role !== 'history') {
               const qIdx = room.queue.findIndex(x => x.id === id);
               if (qIdx >= 0) {
-                room.queue.splice(qIdx, 1);
+                const [item] = room.queue.splice(qIdx, 1);
+                if (role === 'upcoming') removed = { item, rank: qIdx, revision: room.queueRevision + 1 };
                 this.syncEndingWithQueue(room);
                 room.queueRevision++;
                 room.revision++;
@@ -1399,7 +1425,11 @@ export class RoomDurableObject extends DurableObject {
             err = 'Queue item unavailable.';
           });
           if (err) { replyErr(err, errStatus); return; }
-          replyOk({ queueRevision: room.queueRevision });
+          if (removed) {
+            this.pruneShares();
+            rememberQueueRemoval(room, actor.userId, removed.item, removed.rank, removed.revision);
+          }
+          replyOk({ queueRevision: room.queueRevision, undoable: Boolean(removed) });
           return;
         }
         if (action === 'queue.clear') {

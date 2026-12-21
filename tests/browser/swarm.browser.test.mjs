@@ -447,6 +447,13 @@ for (const engine of ['Chromium', 'Firefox']) {
         assert.ok(await page.isVisible('#queue-clear-queue'));
         assert.ok(await page.isHidden('#queue-clear-history'));
         assert.ok(await page.isHidden('#queue-shuffle'));
+        await page.click('.queue-finish');
+        await page.locator('.watch-popover.visible').filter({ hasText: '2 videos' }).waitFor();
+        await page.click('.queue-entry .queue-action-remove');
+        await page.waitForSelector('.queue-entry', { state: 'detached' });
+        await page.click('[data-toast="queue-undo"] .watch-toast-action');
+        await page.locator('.queue-entry').filter({ hasText: title }).waitFor();
+        assert.match(await page.innerText('.queue-entry'), /Local copy/);
       }
     }
     await page.click('.queue-current-skip');

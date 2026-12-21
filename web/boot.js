@@ -7,6 +7,12 @@ import { bindFileDrop, videoDropError } from '/watch-file-drop.js';
 
 const $ = id => document.getElementById(id);
 
+document.addEventListener('keydown', async event => {
+  if (event.key !== '?' || !document.body.classList.contains('outside-room')) return;
+  const { shortcutHelp } = await import('/watch-shortcuts.js');
+  shortcutHelp(event, { alternatePlayback: true, search: document.documentElement.dataset.signedIn === 'true' });
+});
+
 function fmtDuration(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
