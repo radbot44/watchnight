@@ -113,6 +113,7 @@ export function stageAssets() {
     'theme.js',
     'trace.js',
     'watch-controls.js',
+    'watch-file-drop.js',
     'watch-direct-ui.js',
     'watch-menu.js',
     'watch-dialogs.js',

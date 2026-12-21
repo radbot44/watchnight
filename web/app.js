@@ -1108,7 +1108,7 @@ function renderTransport() {
   $('ending-stage').hidden = !endingActive;
   $('empty-stage').hidden = (hasMedia && !waiting) || endingActive || !currentRoomId;
   const unsupported = needsCopy && (!SUPPORTS_WEBCODECS || unsupportedDirectFile?.fileId === st.media.fileId);
-  showCodecError(unsupported && (unsupportedDirectFile?.message || FILE_PLAYBACK_HINT));
+  showCodecError($('stage'), unsupported && (unsupportedDirectFile?.message || FILE_PLAYBACK_HINT));
   if (!unsupported) $('empty-title').textContent = waiting ? st.media.title : 'Nothing playing yet';
   const activeInfo = st?.media?.fileId ? direct.getFileTransferInfo(st.media.fileId) : null;
   const watchBtn = $('direct-watch');
@@ -1157,7 +1157,7 @@ function renderTransport() {
   $('empty-browse').hidden = waiting || !auth.user;
   $('stage').classList.toggle('paused', paused);
   setBtn($('player-play'), paused ? 'play' : 'pause');
-  $('player-play').title = $('player-play').ariaLabel = paused ? 'Play' : 'Pause';
+  $('player-play').ariaLabel = paused ? 'Play' : 'Pause';
   const blocked = $('stage').classList.contains('blocked');
   $('player-play').disabled = !blocked && !canPlay;
   $('previous').disabled = !canPlay;
@@ -1320,6 +1320,7 @@ function updateReadyDot(dot, viewer, media) {
   if (dot.title === status) return;
   dot.title = status;
   dot.setAttribute('aria-label', status);
+  dot.nextElementSibling.textContent = status;
   dot.classList.toggle('is-ready', ready);
   dot.classList.toggle('is-spectator', viewer.spectating);
 }
@@ -1331,6 +1332,7 @@ function renderRoster(st) {
   const hasAnyKick = Boolean(isCreator && viewers.some(v => v.userId !== st.you.userId));
   roster.classList.add('has-sync');
   roster.classList.toggle('can-kick', hasAnyKick);
+  roster.classList.toggle('wn-compact-roster', viewers.length > 8);
   roster.style.setProperty('--roster-rows', String(Math.max(1, viewers.length)));
   roster.style.gridTemplateColumns = viewers.length > 8 ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)';
 
@@ -1363,6 +1365,7 @@ function renderRoster(st) {
     nameText.className = 'room-roster-name';
     nameText.classList.toggle('guest-name', Boolean(v.guest));
     nameText.textContent = v.userId === st.you?.userId ? `${v.name} (you)` : v.name;
+    nameText.title = nameText.textContent;
     nameCell.append(nameText);
 
     const readyCell = document.createElement('span');
@@ -1370,8 +1373,11 @@ function renderRoster(st) {
     const dot = document.createElement('span');
     dot.className = 'wn-ready-dot';
     dot.setAttribute('role', 'img');
+    const label = document.createElement('span');
+    label.className = 'wn-ready-label';
+    label.setAttribute('aria-hidden', 'true');
+    readyCell.append(dot, label);
     updateReadyDot(dot, v, st.media);
-    readyCell.append(dot);
 
     row.append(roleCell, nameCell, readyCell);
 
@@ -1916,6 +1922,7 @@ function teardownRoom({ renderOutside = true } = {}) {
   document.body.classList.remove('theater');
   document.body.classList.add('outside-room', 'idle-player');
   $('theater').setAttribute('aria-pressed', 'false');
+  $('theater').ariaLabel = 'Theater mode';
   showRoomStatus('');
   $('room-reconnect').hidden = true;
   $('stage-lobby').hidden = false;
@@ -2173,8 +2180,6 @@ async function togglePiP() {
     win.document.body.append(stage);
     win.document.addEventListener('keydown', handleStageKeydown);
     pipWindow = win;
-    renderTransport();
-    playerUI.render();
     win.addEventListener('pagehide', () => {
       win.document.removeEventListener('keydown', handleStageKeydown);
       holder.prepend(stage);
@@ -2184,6 +2189,8 @@ async function togglePiP() {
       renderTransport();
       playerUI.render();
     }, { once: true });
+    renderTransport();
+    playerUI.render();
   } else if (document.pictureInPictureEnabled && !watchPlayer.surface.isUbuPlayer()) {
     await $('video').requestPictureInPicture();
   }
@@ -2496,13 +2503,17 @@ $('player-volume').oninput = e => {
 $('theater').onclick = () => {
   const on = document.body.classList.toggle('theater');
   $('theater').setAttribute('aria-pressed', String(on));
+  $('theater').ariaLabel = on ? 'Exit theater mode' : 'Theater mode';
 };
 $('fullscreen').onclick = () => {
   if (pipWindow) return;
   if (document.fullscreenElement) void document.exitFullscreen();
   else void $('stage').requestFullscreen?.();
 };
-document.addEventListener('fullscreenchange', () => setBtn($('fullscreen'), document.fullscreenElement ? 'fullscreenExit' : 'fullscreen'));
+document.addEventListener('fullscreenchange', () => {
+  setBtn($('fullscreen'), document.fullscreenElement ? 'fullscreenExit' : 'fullscreen');
+  $('fullscreen').ariaLabel = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen';
+});
 
 // Keyboard shortcuts matching uburoom (active in both main document and Document PiP)
 function handleStageKeydown(e) {

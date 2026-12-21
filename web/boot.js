@@ -3,6 +3,7 @@ import {
   parseRoomCode, bindJoinForm, showJoinError,
 } from './startup.js';
 import { SUPPORTS_WEBCODECS, SUPPORTS_DIRECT, FILE_PLAYBACK_HINT, DIRECT_PLAYBACK_HINT } from './file-support.js';
+import { bindFileDrop } from '/watch-file-drop.js';
 
 const $ = id => document.getElementById(id);
 
@@ -37,25 +38,31 @@ function canStartFile() {
     document.body.classList.contains('outside-room') && !document.querySelector('dialog[open]');
 }
 
-function dragVideo(event) {
-  if (!event.dataTransfer.types.includes('Files')) return;
-  event.preventDefault();
-  const allowed = canStartFile() && SUPPORTS_WEBCODECS;
-  $('file-drop').hidden = !allowed;
-  event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+function canReplaceFile() {
+  return $('file-dialog').open && !$('file-fields').hidden && !$('file-submit').disabled;
 }
-document.addEventListener('dragenter', dragVideo);
-document.addEventListener('dragover', dragVideo);
-document.addEventListener('dragleave', event => {
-  if (!event.relatedTarget) $('file-drop').hidden = true;
+for (const type of ['dragover', 'drop']) {
+  document.addEventListener(type, event => {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    if (!canReplaceFile() && !canStartFile()) event.dataTransfer.dropEffect = 'none';
+  });
+}
+const resetDrop = bindFileDrop(window, {
+  enabled: () => canReplaceFile() || canStartFile(),
+  showDrop(active) {
+    const modal = $('file-dialog').open;
+    $('file-drop').hidden = !active || modal || !SUPPORTS_WEBCODECS;
+    $('picker-drop').hidden = !active || !modal;
+  },
+  onFiles: dropVideo,
 });
-document.addEventListener('drop', async event => {
-  $('file-drop').hidden = true;
-  const { files } = event.dataTransfer;
+$('file-dialog')?.addEventListener('close', resetDrop);
+
+async function dropVideo(files) {
   if (!files.length) return;
-  event.preventDefault();
-  if (!canStartFile()) return;
-  const error = $('lobby-error');
+  const replace = canReplaceFile();
+  const error = $(replace ? 'file-error' : 'lobby-error');
   const file = files[0];
   const video = file.type.startsWith('video/') ||
     $('movie-file').accept.split(',').some(ext => ext.startsWith('.') && file.name.toLowerCase().endsWith(ext));
@@ -66,6 +73,12 @@ document.addEventListener('drop', async event => {
     return;
   }
   error.hidden = true;
+  if (replace) {
+    // Use the same change handler as the native picker. Keep the current draft.
+    $('movie-file').files = files;
+    $('movie-file').dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
   try {
     const app = await loadApp();
     if (canStartFile()) app.openFileDialog({ droppedFile: file });
@@ -73,7 +86,7 @@ document.addEventListener('drop', async event => {
     error.textContent = 'Could not open that file. Try choosing it from your device.';
     error.hidden = false;
   }
-});
+}
 
 if (document.documentElement.dataset.signedIn) {
   const opening = startup.beginMedia($('library-content'));

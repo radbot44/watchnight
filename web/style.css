@@ -142,6 +142,11 @@
     gap: var(--space-6);
     min-width: 0;
   }
+  .wn-file-picker-field .room-upload-drop-hint { text-align: center; }
+  body[data-layout='phone'] .wn-file-picker-field .room-upload-drop-hint,
+  .wn-file-picker-field:has(#file-pick-btn[hidden]) .room-upload-drop-hint {
+    display: none;
+  }
   .wn-file-heading {
     display: flex;
     align-items: center;
@@ -771,24 +776,38 @@
   }
   #room-participants.room-roster {
     --role-column: 28px;
+    --ready-width: 18px;
     --room-row-height: 38px;
     height: auto;
     max-height: calc(8 * var(--room-row-height));
   }
   #room-participants.room-roster.has-sync .wn-room-person {
-    grid-template-columns: var(--role-column) minmax(0, 1fr) 18px;
+    grid-template-columns: var(--role-column) minmax(0, 1fr) var(--ready-width);
     gap: var(--space-6);
     padding: var(--space-2) var(--space-4);
     border-radius: var(--radius-8);
   }
   #room-participants.room-roster.has-sync.can-kick .wn-room-person {
-    grid-template-columns: var(--role-column) minmax(0, 1fr) 18px 32px;
+    grid-template-columns: var(--role-column) minmax(0, 1fr) var(--ready-width) 32px;
   }
   #room-participants.room-roster.has-sync .room-roster-sync-quality {
     grid-column: 3;
-    width: 18px;
+    width: var(--ready-width);
     height: 18px;
     cursor: default;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-8);
+    font-size: var(--font-size-12);
+  }
+  .wn-ready-label { display: none; }
+  @container (min-width: 345px) {
+    body:not([data-layout='phone']) #room-participants.room-roster:not(.wn-compact-roster) {
+      --ready-width: 96px;
+      .room-roster-sync-quality { justify-content: flex-start; }
+      .wn-ready-label { display: inline; }
+    }
   }
   #room-participants.room-roster.has-sync .room-roster-action {
     grid-column: 4;
@@ -841,6 +860,7 @@
     color: var(--text);
   }
   .wn-ready-dot {
+    flex: none;
     width: 8px;
     height: 8px;
     border-radius: var(--radius-round);
@@ -854,6 +874,8 @@
   .wn-ready-dot.is-spectator {
     background: var(--muted);
   }
+  .wn-ready-dot:not(.is-spectator, .is-ready) + .wn-ready-label { color: var(--warning); }
+  .wn-ready-dot.is-ready + .wn-ready-label { color: var(--success); }
 
   .room-tools-menu.wn-menu {
     width: 248px;
@@ -996,33 +1018,9 @@
     }
     body[data-layout='phone'] #copy-invite svg { display: none; }
   }
-  /* The shared queue places Shuffle outside the clear group. Flatten the
-     group for layout so all three actions share a row, even with pagination. */
   body[data-layout='phone'] #queue-panel {
     .queue-header-actions:has(#queue-upload-open:not([hidden])) { flex: 1; justify-content: space-between; }
     #queue-upload-open { min-height: 44px; }
-    .queue-footer:not(:has(button:enabled)), .queue-footer button:disabled { display: none; }
-    .queue-footer:has(button:enabled) {
-      display: grid;
-      grid-template-columns: minmax(44px, 1fr) auto auto;
-      gap: var(--space-6);
-      margin-top: var(--space-12);
-      padding-top: 0;
-    }
-    .queue-footer-actions { display: contents; }
-    .queue-footer button { min-height: 44px; }
-    #queue-shuffle { grid-column: 1; width: 44px; }
-    #queue-clear-history, #queue-clear-queue {
-      padding-inline: var(--space-8);
-      font-size: 13px;
-      white-space: nowrap;
-    }
-    #queue-clear-history { grid-column: 2; }
-    #queue-clear-queue { grid-column: 3; }
-    .queue-load-more-upcoming { grid-column: 1 / -1; order: 1; }
-  }
-  body.file-view .queue-layout:has(.queue-entry) {
-    min-height: 244px;
   }
   /* On a direct link the player size is unknown until the first snapshot.
      Keep Media out of view while the stage above it takes its final size. */

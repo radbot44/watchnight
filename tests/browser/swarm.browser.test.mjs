@@ -494,6 +494,29 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(creations, 0);
     await page.fill('#movie-title', 'Private screening');
     await page.uncheck('#file-share-toggle');
+    const guest = await page.inputValue('#guest-name');
+    // Drop outside the form, on the modal backdrop. Reject a batch without
+    // losing the draft, then replace just the video and confirm explicitly.
+    await page.evaluate(() => {
+      const input = document.getElementById('movie-file');
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([input.files[0]], 'Replacement.mp4', { type: 'video/mp4' }));
+      transfer.items.add(input.files[0]);
+      const drop = () => document.getElementById('file-dialog').dispatchEvent(new DragEvent('drop', {
+        dataTransfer: transfer, bubbles: true, cancelable: true, clientX: 2, clientY: 2,
+      }));
+      drop();
+      if (document.getElementById('file-error').hidden || input.files[0].name === 'Replacement.mp4')
+        throw new Error('Batch replaced the selected video');
+      transfer.items.remove(1);
+      drop();
+    });
+    assert.ok(await page.isHidden('#file-error'));
+    assert.equal(await page.innerText('#file-selected-name'), 'Replacement.mp4');
+    assert.equal(await page.inputValue('#movie-title'), 'Private screening');
+    assert.equal(await page.inputValue('#guest-name'), guest);
+    assert.equal(await page.isChecked('#file-share-toggle'), false);
+    assert.equal(creations, 0);
     await page.click('#file-submit');
     await page.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
     const url = page.url();
@@ -682,11 +705,38 @@ for (const engine of ['Chromium', 'Firefox']) {
     await waitTime(page, 0.5);
     assert.equal(await page.locator('.wn-first-play').count(), 0);
     await page.locator('#stage').hover({ position: { x: 20, y: 40 } });
+    if (await page.evaluate(() => Boolean(window.documentPictureInPicture?.requestWindow))) {
+      const opening = ctx.waitForEvent('page');
+      await page.click('#pip');
+      const pip = await opening;
+      await pip.waitForSelector('#stage');
+      assert.ok(await pip.isDisabled('#fullscreen'));
+      await pip.hover('#stage');
+      await pip.hover('#player-play');
+      await pip.waitForSelector('.watch-popover.visible kbd');
+      await pip.click('#pip');
+      await page.waitForSelector('#stage');
+      assert.ok(await page.isEnabled('#fullscreen'));
+      await page.hover('#stage');
+    }
     await page.click('#tracks-open');
     const audio = page.locator('#settings-audio-track');
     await audio.waitFor({ state: 'visible' });
     assert.ok((await audio.locator('.settings-value').innerText()).trim());
     assert.equal(await audio.getAttribute('data-pending'), null);
+    assert.ok(await page.isHidden('#settings-quality'));
+    assert.ok(await page.isHidden('#settings-chapters'));
+    const choosing = page.waitForEvent('filechooser');
+    await page.click('#settings-load-subtitle');
+    await (await choosing).setFiles({
+      name: 'screening.srt', mimeType: 'text/plain',
+      buffer: Buffer.from('1\n00:00:00,000 --> 00:00:20,000\nScreening\n'),
+    });
+    await page.waitForSelector('#captions-toggle[aria-pressed="true"]', { state: 'attached' });
+    await page.hover('#stage');
+    await page.click('#tracks-open');
+    await page.waitForSelector('#settings-subtitle-sync');
+    assert.ok(await page.isHidden('#settings-load-subtitle'));
     if (await audio.isEnabled()) {
       await audio.click();
       await page.locator('#player-settings-choices [aria-checked="true"]').waitFor({ state: 'visible' });

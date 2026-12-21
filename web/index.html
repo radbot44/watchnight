@@ -705,6 +705,9 @@
         <span>Review the title and sharing options next.</span>
       </div>
       <dialog id="file-dialog" class="watch-dialog dialog-small" aria-labelledby="file-heading">
+        <div id="picker-drop" class="room-upload-screen-drop" aria-hidden="true" hidden>
+          <div class="room-upload-screen-drop-card"><!--icon:clapperboard-->Drop one video file</div>
+        </div>
         <form id="file-form">
           <header class="wn-file-heading">
             <h2 id="file-heading" tabindex="-1" autofocus>Watch a video file</h2>
@@ -712,6 +715,7 @@
           </header>
           <div id="file-fields">
             <div class="wn-file-picker-field">
+              <p class="hint room-upload-drop-hint">Drop a video file anywhere</p>
               <input id="movie-file" type="file" accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*" hidden />
               <button type="button" id="file-pick-btn" class="primary wn-file-pick-btn"><!--icon:folder--><span id="file-label">Choose video file</span></button>
               <button type="button" id="file-selected-summary" class="wn-file-summary" hidden>
