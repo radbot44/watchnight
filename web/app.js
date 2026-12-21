@@ -388,6 +388,8 @@ window.addEventListener('popstate', handlePopstate);
 
 const library = mountLibrary($('library-content'), {
   getQueuePage: () => queueUI.upcomingPage(),
+  showQueueEntry: (page, index) => queueUI.showQueueEntry(page, index, () => applySectionTab('queue')),
+  moveQueueEntryNext: (page, index) => queueUI.moveQueueEntryNext(page, index),
   startup,
   request: plexAdapter.request,
   artwork: plexAdapter.artwork,

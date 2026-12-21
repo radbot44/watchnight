@@ -235,7 +235,7 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await page.inputValue('#audio-track'), '13');
   });
 
-  test(engine + ' Plex Media offers Play next when the queue has an upcoming title', {
+  test(engine + ' Plex Media offers Play next, Add again and a jump to the first queued copy', {
     skip: plexSkip, timeout: 60000,
   }, async t => {
     const { page, peer } = await plexPair(t, false);
@@ -247,9 +247,16 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.waitForSelector('.library-detail-actions .library-queue-add');
     assert.ok(await next.isHidden());
     assert.equal(await position.textContent(), '');
-    await page.click('.library-detail-actions .library-queue-add');
+    // Another title is already ahead of this one. A first Play next adds it and Undo removes it.
+    await page.evaluate(() => {
+      const { socket, state } = window.plexProbe;
+      const item = { ...state.media, ratingKey: '2', title: 'First in line' };
+      socket.send(JSON.stringify({
+        type: 'command', action: 'queue.add', args: { item }, reqId: crypto.randomUUID(),
+        epoch: state.epoch, mediaVersion: state.mediaVersion, expiresAt: Date.now() + 2500,
+      }));
+    });
     await next.waitFor();
-    await position.filter({ hasText: '#1 in queue' }).waitFor();
     const original = await page.evaluate(() => window.plexProbe.state.queueSummary.next.id);
     await next.click();
     await peer.waitForFunction(() => window.plexProbe.state.queueSummary.pendingCount === 2);
@@ -258,9 +265,38 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.click('[data-toast="queue-undo"] .watch-toast-action');
     await peer.waitForFunction(() => window.plexProbe.state.queueSummary.pendingCount === 1);
     assert.equal(await peer.evaluate(() => window.plexProbe.state.queueSummary.next.id), original);
+    const add = page.locator('.library-detail-actions .library-queue-add');
+    await add.filter({ hasText: 'Add to queue' }).click();
+    await position.filter({ hasText: '#2 in queue' }).waitFor();
+    await add.filter({ hasText: 'Add again' }).click();
+    const rows = page.locator('#queue-upcoming-list .queue-entry');
+    await rows.nth(2).waitFor();
+    const ids = () => rows.evaluateAll(entries => entries.map(entry => entry.dataset.entryId));
+    const before = await ids();
+    await next.click();
+    await position.filter({ hasText: '#1 in queue' }).waitFor();
+    assert.ok(await next.isHidden());
+    assert.deepEqual(await ids(), [before[1], original, before[2]]);
+    await peer.waitForFunction(id => window.plexProbe.state.queueSummary.next.id === id, before[1]);
+    await page.click('[data-toast="queue-undo"] .watch-toast-action');
+    await position.filter({ hasText: '#2 in queue' }).waitFor();
+    assert.deepEqual(await ids(), before);
     assert.equal(await page.evaluate(() => window.plexProbe.state.mediaVersion), version);
-    await page.click('.queue-entry .queue-action-remove');
-    await page.waitForFunction(() => document.querySelector('.library-queue-position')?.textContent === '');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('#section-tab-media');
+    await position.press('Enter');
+    await page.waitForSelector('#section-tab-queue[aria-selected=true]');
+    const highlighted = page.locator('.queue-highlight');
+    assert.equal(await highlighted.getAttribute('data-entry-id'), before[1]);
+    assert.ok(await highlighted.evaluate(el => el === document.activeElement));
+    await highlighted.waitFor({ state: 'detached' });
+    await rows.nth(1).locator('.queue-action-remove').click();
+    await rows.nth(2).waitFor({ state: 'detached' });
+    await rows.nth(1).locator('.queue-action-remove').click();
+    await rows.nth(1).waitFor({ state: 'detached' });
+    await page.click('#section-tab-media');
+    await add.filter({ hasText: 'Add to queue' }).waitFor();
+    assert.ok(await position.isHidden());
   });
 
   test(engine + ' Plex guest can sign in and watch in the same room', {
