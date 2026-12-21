@@ -456,8 +456,17 @@ for (const engine of ['Chromium', 'Firefox']) {
         assert.match(await page.innerText('.queue-entry'), /Local copy/);
       }
     }
+    const playNext = page.getByRole('button', { name: 'Play next', exact: true });
+    assert.equal(await playNext.count(), 1);
+    await playNext.click();
+    const titles = page.locator('#queue-upcoming-list .queue-entry-title');
+    await titles.first().filter({ hasText: 'Fourth' }).waitFor();
+    assert.deepEqual(await titles.allTextContents(), ['Fourth', 'Second', 'Third']);
+    assert.match(await page.innerText('.queue-now-playing-title'), /First/);
     await page.click('.queue-current-skip');
     await page.waitForSelector('#queue-clear-history:enabled');
+    assert.match(await page.innerText('.queue-now-playing-title'), /Fourth/);
+    assert.equal(await playNext.count(), 0);
     await sameRow('.queue-footer button:visible', 3);
     const add = await page.locator('#queue-upload-open').boundingBox();
     const auto = await page.locator('#queue-autoplay').boundingBox();
