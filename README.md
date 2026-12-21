@@ -13,7 +13,7 @@ No account is needed. File playback requires WebCodecs, OffscreenCanvas and a su
 
 When playing separate local copies, use the same cut. WatchNight warns when runtimes differ by more than 30 seconds, though matching runtimes do not guarantee matching edits. Refreshing requires picking the file again because file selections stay in memory only.
 
-Use **Add file** in Queue to line up more titles while watching, or after a title ends. Each file remembers its own sharing preference. Turning sharing off keeps that file private on your device. Viewers who opted into receiving shared files automatically preload upcoming shared titles one at a time once the current title is sufficiently buffered (toggle **Preload upcoming files** in **Transfers**).
+In a file room, drop a video anywhere on the page or choose **Add file** in Queue, even after a title ends. Check the title and sharing preference, then confirm to add it. Playback continues while you decide. Turning sharing off keeps that file private on your device. Viewers who opted into receiving shared files automatically preload upcoming shared titles one at a time once the current title is sufficiently buffered (toggle **Preload upcoming files** in **Transfers**).
 
 File playback uses the pinned uburoom queue, history, and Auto-play controls. WatchNight shares the title and runtime for each entry and associates local copies and caches with its room-scoped ID. Plex titles still require individual Plex access.
 

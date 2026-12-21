@@ -3,7 +3,7 @@ import {
   parseRoomCode, bindJoinForm, showJoinError,
 } from './startup.js';
 import { SUPPORTS_WEBCODECS, SUPPORTS_DIRECT, FILE_PLAYBACK_HINT, DIRECT_PLAYBACK_HINT } from './file-support.js';
-import { bindFileDrop } from '/watch-file-drop.js';
+import { bindFileDrop, videoDropError } from '/watch-file-drop.js';
 
 const $ = id => document.getElementById(id);
 
@@ -41,14 +41,8 @@ function canStartFile() {
 function canReplaceFile() {
   return $('file-dialog').open && !$('file-fields').hidden && !$('file-submit').disabled;
 }
-for (const type of ['dragover', 'drop']) {
-  document.addEventListener(type, event => {
-    if (!event.dataTransfer?.types.includes('Files')) return;
-    event.preventDefault();
-    if (!canReplaceFile() && !canStartFile()) event.dataTransfer.dropEffect = 'none';
-  });
-}
 const resetDrop = bindFileDrop(window, {
+  preventNavigation: true,
   enabled: () => canReplaceFile() || canStartFile(),
   showDrop(active) {
     const modal = $('file-dialog').open;
@@ -64,11 +58,9 @@ async function dropVideo(files) {
   const replace = canReplaceFile();
   const error = $(replace ? 'file-error' : 'lobby-error');
   const file = files[0];
-  const video = file.type.startsWith('video/') ||
-    $('movie-file').accept.split(',').some(ext => ext.startsWith('.') && file.name.toLowerCase().endsWith(ext));
-  if (!SUPPORTS_WEBCODECS || files.length !== 1 || !video) {
-    error.textContent = !SUPPORTS_WEBCODECS ? FILE_PLAYBACK_HINT
-      : files.length !== 1 ? 'Drop one video at a time.' : 'Choose a video file, such as an MP4 or MKV.';
+  const message = SUPPORTS_WEBCODECS ? videoDropError(files, $('movie-file').accept) : FILE_PLAYBACK_HINT;
+  if (message) {
+    error.textContent = message;
     error.hidden = false;
     return;
   }

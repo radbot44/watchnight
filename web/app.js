@@ -558,6 +558,11 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
     return roomClient?.requestCommand(action, cmdArgs || {});
   },
   openRoomUploads: () => openFileDialog({ inRoom: true }),
+  fileDrop: {
+    accept: $('movie-file').accept,
+    allowed: state => state.canUploadFiles,
+    openDraft: droppedFile => openFileDialog({ inRoom: true, droppedFile }),
+  },
   browseMedia: focusLibrary,
   openLibraryItem: item => {
     const media = fileById(item.id);
@@ -2342,7 +2347,7 @@ export function openFileDialog({ code = '', media = null, inRoom = false, droppe
   if (fileDialogMode === 'copy') $('file-submit').textContent = 'Use this copy';
   else if (fileDialogMode === 'join') $('file-submit').textContent = 'Join room';
   else updateFileShareHint();
-  if (droppedFile && fileDialogMode === 'create') {
+  if (droppedFile && isAddingNew) {
     const transfer = new DataTransfer();
     transfer.items.add(droppedFile);
     $('movie-file').files = transfer.files;

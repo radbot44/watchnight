@@ -680,6 +680,51 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.ok(await page.isHidden('#last-room'));
   });
 
+  test(engine + ' room drops keep playback running and wait for confirmation before queueing', {
+    skip: SKIP_REASON, timeout: 45_000,
+  }, async t => {
+    const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff);
+    t.after(() => ctx.close());
+    await page.goto(server.origin);
+    await page.click('#file-start');
+    await page.waitForSelector('#file-dialog[open]');
+    await page.setInputFiles('#movie-file', fixtures.small);
+    const file = await page.evaluateHandle(() => document.getElementById('movie-file').files[0]);
+    await page.fill('#movie-title', 'First');
+    await page.uncheck('#file-share-toggle');
+    await page.click('#file-submit');
+    await page.click('#join-playback.wn-first-play');
+    await waitTime(page, 0.5);
+
+    const drop = selector => page.locator(selector).evaluate((el, source) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([source], 'Next.mp4', { type: 'video/mp4' }));
+      for (const type of ['dragenter', 'dragover', 'drop']) {
+        const event = new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true });
+        if (el.dispatchEvent(event)) throw new Error('Unhandled ' + type);
+      }
+    }, file);
+    await drop('#stage');
+    await page.waitForSelector('#file-dialog[open]');
+    assert.equal(await page.inputValue('#movie-title'), 'Next');
+    await page.fill('#movie-title', 'Edited title');
+    const position = await page.locator('#timeline').evaluate(el => el.valueAsNumber);
+    await waitTime(page, position + 1);
+    assert.equal(await page.inputValue('#movie-title'), 'Edited title');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.queue-entry').count(), 0);
+
+    await drop('#options-panel');
+    await page.waitForSelector('#file-dialog[open]');
+    assert.equal(await page.innerText('#file-selected-name'), 'Next.mp4');
+    assert.equal(await page.locator('.queue-entry').count(), 0);
+    await page.fill('#movie-title', 'Confirmed');
+    await page.click('#file-submit');
+    await page.locator('.queue-entry').filter({ hasText: 'Confirmed' }).waitFor();
+    assert.equal(await page.locator('.queue-entry').count(), 1);
+    assert.equal(await page.innerText('#title'), 'First');
+  });
+
   test(engine + ' creates a file room and opens audio settings during playback', {
     skip: SKIP_REASON, timeout: 60_000,
   }, async t => {
