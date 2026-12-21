@@ -98,7 +98,12 @@ export function stageAssets() {
   const fontPath = '/assets/fonts/UburoomSans-Variable.woff2';
   const fontHash = createHash('sha256').update(readFileSync(join(upWeb, fontPath))).digest('hex').slice(0, 12);
   const versionFont = text => text.replaceAll(fontPath, fontPath + '?v=' + fontHash);
-  writeFileSync(page, versionFont(html.replace('<!--initial-icons-->', sprite)));
+  // The shared queue uses the same confirmation dialog for both clear actions.
+  const confirmDialog = readFileSync(join(upWeb, 'watch.html'), 'utf8')
+    .match(/<dialog id="room-confirm-dialog"[^>]*>.*?<\/dialog>/s)?.[0];
+  if (!confirmDialog || !html.includes('<!--room-confirm-dialog-->')) throw new Error('Missing room confirmation dialog');
+  writeFileSync(page, versionFont(html.replace('<!--initial-icons-->', sprite)
+    .replace('<!--room-confirm-dialog-->', confirmDialog)));
 
   for (const rel of [
     'ubuplayer.js',

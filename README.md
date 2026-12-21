@@ -17,7 +17,7 @@ In a file room, drop a video anywhere on the page or choose **Add file** in Queu
 
 File playback uses the pinned uburoom queue, history, and Auto-play controls. WatchNight shares the title and runtime for each entry and associates local copies and caches with its room-scoped ID. Plex titles still require individual Plex access.
 
-Remove an upcoming video by mistake? Choose **Undo** within five seconds, before anyone changes the queue. The video returns to its original position. Sharing stays off until you choose to share it again. Hover over or tap the finish time to see how much playback is left and how many videos it includes. Press `?` for keyboard shortcuts.
+Choose **Undo** or press **Ctrl+Z** (**⌘Z** on Mac) within five seconds to reverse your latest queue edit, before anyone changes the queue. You can undo additions, moves, shuffles, removals and clearing the queue or history. Restoring a removed current video leaves it paused. Sharing stays off until you choose to share it again. In Media, choose **Now playing** to return to the player or select a queue position to jump to that copy. Hover over or tap the finish time to see how much playback is left and how many videos it includes. Press `?` for keyboard shortcuts.
 
 ## Changing playback during a watch
 

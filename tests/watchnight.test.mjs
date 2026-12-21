@@ -424,6 +424,57 @@ test('undo belongs to the remover, restores rank once and leaves sharing stopped
   assert.equal((await host.command('queue.undoRemove', { ...args, expectedRevision: after.queueRevision })).ok, false);
 });
 
+test('Undo batches, clears and history edits once without restarting media or file sharing', async t => {
+  const id = await createRoom();
+  const host = await join(t, id);
+  const other = await join(t, id);
+  const command = (name, args = {}) => host.command(name, { expectedRevision: host.state.queueSummary.queueRevision, ...args });
+  const undo = () => command('queue.undoEdit');
+  const list = async () => (await host.command('queue.list')).items;
+  const history = async () => (await host.command('queue.history.list')).items;
+  const batch = () => command('queue.addBulk', { items: [1, 2, 3].map(item) });
+  assert.equal((await batch()).undoable, true);
+  const version = host.state.mediaVersion;
+  assert.ok((await undo()).ok);
+  assert.equal((await list()).length, 0);
+  assert.equal(host.state.mediaVersion, version);
+  await batch();
+  const before = await list();
+  const cleared = await command('queue.clear');
+  assert.equal((await other.command('queue.undoEdit', { expectedRevision: cleared.queueRevision })).ok, false);
+  assert.ok((await undo()).ok);
+  assert.deepEqual(await list(), before);
+  assert.equal((await undo()).ok, false);
+  await command('queue.skipTo', { entryId: before[2].id });
+  const prior = await history();
+  assert.ok(prior.length > 1);
+  await command('queue.remove', { entryId: prior[1].id, role: 'history' });
+  assert.ok((await undo()).ok);
+  assert.deepEqual(await history(), prior);
+  await command('queue.history.clear');
+  assert.ok((await undo()).ok);
+  assert.deepEqual(await history(), prior);
+  await command('queue.history.clear');
+  await command('queue.add', { item: item(4) });
+  assert.equal((await undo()).ok, false);
+
+  const files = await join(t, await createRoom());
+  const file = { title: 'File', durationMs: 120000, share: true };
+  await files.command('queue.add', { item: { file } });
+  const addition = await files.command('queue.add', { item: { file } });
+  const clear = await files.command('queue.clear');
+  assert.ok((await files.command('queue.undoEdit', { expectedRevision: clear.queueRevision })).ok);
+  assert.equal(files.state.queueSummary.next.id, addition.added.id);
+  assert.ok(!files.state.directShares.some(share => share.id === addition.shareId));
+  const current = files.state.media;
+  const removed = await files.command('queue.remove', { role: 'current', entryId: current.id });
+  assert.equal(files.state.media, null);
+  assert.ok((await files.command('queue.undoEdit', { expectedRevision: removed.queueRevision })).ok);
+  assert.equal(files.state.media.fileId, current.fileId);
+  assert.equal(files.state.state.paused, true);
+  assert.equal(files.state.directShares.length, 0);
+});
+
 test('Play next adds only one new Plex occurrence and Undo removes just that occurrence', async t => {
   const host = await join(t, await createRoom());
   await host.command('queue.add', { item: item(1) });

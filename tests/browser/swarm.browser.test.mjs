@@ -235,7 +235,7 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await page.inputValue('#audio-track'), '13');
   });
 
-  test(engine + ' Plex Media offers Play next, Add again and a jump to the first queued copy', {
+  test(engine + ' Plex Media offers Play next, keyboard Undo, Now playing and duplicate links', {
     skip: plexSkip, timeout: 60000,
   }, async t => {
     const { page, peer } = await plexPair(t, false);
@@ -243,10 +243,14 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.locator('.library-home-card').filter({ hasText: 'Movies' }).first().click();
     await page.locator('.library-tile .library-title').filter({ hasText: 'Switch test' }).first().click();
     const next = page.locator('.library-detail-actions .library-queue-next');
-    const position = page.locator('.library-queue-position');
+    const positions = page.locator('.library-queue-position');
+    const position = positions.first();
     await page.waitForSelector('.library-detail-actions .library-queue-add');
     assert.ok(await next.isHidden());
-    assert.equal(await position.textContent(), '');
+    assert.equal(await positions.count(), 0);
+    await page.locator('.library-play-now').filter({ hasText: 'Now playing' }).click();
+    assert.ok(await page.locator('#stage').evaluate(el => el === document.activeElement));
+    assert.equal(await page.evaluate(() => window.plexProbe.state.mediaVersion), version);
     // Another title is already ahead of this one. A first Play next adds it and Undo removes it.
     await page.evaluate(() => {
       const { socket, state } = window.plexProbe;
@@ -272,22 +276,33 @@ for (const engine of ['Chromium', 'Firefox']) {
     const rows = page.locator('#queue-upcoming-list .queue-entry');
     await rows.nth(2).waitFor();
     const ids = () => rows.evaluateAll(entries => entries.map(entry => entry.dataset.entryId));
+    await positions.nth(1).filter({ hasText: '#3' }).waitFor();
+    const initialIds = await ids();
+    assert.equal(await page.evaluate(() => {
+      const input = document.querySelector('input[type=search]');
+      return input.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    }), true);
+    await page.keyboard.press('Control+z');
+    await rows.nth(2).waitFor({ state: 'detached' });
+    assert.deepEqual(await ids(), initialIds.slice(0, 2));
+    await add.click();
+    await positions.nth(1).waitFor();
     const before = await ids();
     await next.click();
-    await position.filter({ hasText: '#1 in queue' }).waitFor();
+    await position.filter({ hasText: '#1' }).waitFor();
     assert.ok(await next.isHidden());
     assert.deepEqual(await ids(), [before[1], original, before[2]]);
     await peer.waitForFunction(id => window.plexProbe.state.queueSummary.next.id === id, before[1]);
     await page.click('[data-toast="queue-undo"] .watch-toast-action');
-    await position.filter({ hasText: '#2 in queue' }).waitFor();
+    await position.filter({ hasText: '#2' }).waitFor();
     assert.deepEqual(await ids(), before);
     assert.equal(await page.evaluate(() => window.plexProbe.state.mediaVersion), version);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('#section-tab-media');
-    await position.press('Enter');
+    await positions.nth(1).press('Enter');
     await page.waitForSelector('#section-tab-queue[aria-selected=true]');
     const highlighted = page.locator('.queue-highlight');
-    assert.equal(await highlighted.getAttribute('data-entry-id'), before[1]);
+    assert.equal(await highlighted.getAttribute('data-entry-id'), before[2]);
     assert.ok(await highlighted.evaluate(el => el === document.activeElement));
     await highlighted.waitFor({ state: 'detached' });
     await rows.nth(1).locator('.queue-action-remove').click();
@@ -534,6 +549,14 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await playNext.count(), 1);
     const titles = page.locator('#queue-upcoming-list .queue-entry-title');
     const original = await titles.allTextContents();
+    await page.click('#queue-clear-queue');
+    await page.click('#room-confirm-yes');
+    await page.locator('[data-toast="queue-undo"]').filter({ hasText: 'Queue cleared' }).waitFor();
+    await page.keyboard.press('Meta+z');
+    await titles.nth(2).waitFor();
+    assert.deepEqual(await titles.allTextContents(), original);
+    await page.waitForFunction(() => [...document.querySelectorAll('.queue-entry .direct-status')]
+      .filter(el => el.innerText.includes('Local')).length === 3);
     await page.click('#queue-shuffle');
     const shuffleNotice = page.locator('[data-toast="queue-undo"]').filter({ hasText: 'Queue shuffled' });
     await shuffleNotice.waitFor();

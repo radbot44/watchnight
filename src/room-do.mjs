@@ -1,6 +1,6 @@
 import {
   ENDING_COUNTDOWN_MS, endingState, historyReplayPlan, rememberQueueRemoval, takeQueueRemoval,
-  shuffleQueue, rememberQueueShuffle, takeQueueShuffle,
+  shuffleQueue, rememberQueueShuffle, takeQueueShuffle, rememberQueueEdit, takeQueueEdit,
 } from '../upstream/uburoom/shared/queue-rules.mjs';
 import { queueExtension, queueWrite, restoreQueue } from './queue.mjs';
 import { DurableObject } from 'cloudflare:workers';
@@ -1211,6 +1211,7 @@ export class RoomDurableObject extends DurableObject {
           }
           if (!valid.length) { replyErr('No playable items found.', 400); return; }
           let added = 0;
+          let batch;
           let err = '';
           await this.changeQueue(room => {
             const list = valid;
@@ -1227,6 +1228,7 @@ export class RoomDurableObject extends DurableObject {
             const toPush = list.slice(0, space);
             if (toPush.length < list.length) truncated = true;
             if (toPush.length) {
+              batch = toPush.map(item => item.id);
               room.queue.push(...toPush);
               this.syncEndingWithQueue(room);
               added += toPush.length;
@@ -1237,7 +1239,8 @@ export class RoomDurableObject extends DurableObject {
             }
           });
           if (err) { replyErr(err, 400); return; }
-          replyOk({ added, truncated, queueRevision: room.queueRevision });
+          if (batch) rememberQueueEdit(room, actor.userId, { kind: 'bulk', ids: batch }, room.queueRevision);
+          replyOk({ added, truncated, undoable: Boolean(batch), queueRevision: room.queueRevision });
           return;
         }
         if (action === 'queue.add' || action === 'queue.playNow') {
@@ -1301,7 +1304,7 @@ export class RoomDurableObject extends DurableObject {
           if (err) { replyErr(err, 400); return; }
           replyOk({
             queueRevision: room.queueRevision,
-            ...(playNext ? { added: { id: item.id } } : {}),
+            ...(action === 'queue.add' && room.media?.id !== item.id ? { added: { id: item.id } } : {}),
             ...(item.fileId ? { fileId: item.fileId } : {}),
             ...(createdShareId ? { shareId: createdShareId } : {}),
           });
@@ -1408,10 +1411,12 @@ export class RoomDurableObject extends DurableObject {
                 errStatus = 403;
                 return;
               }
+              removed = { current: true, item: room.media, position: timelinePosition(room, this.clock.now()), revision: room.queueRevision + 1 };
               room.queueRevision++;
               this.loadMediaInStep(room, null);
               return;
             }
+            if (role === 'current') { err = 'Current video changed.'; return; }
             if (role !== 'history') {
               const qIdx = room.queue.findIndex(x => x.id === id);
               if (qIdx >= 0) {
@@ -1426,7 +1431,8 @@ export class RoomDurableObject extends DurableObject {
             if (role !== 'upcoming') {
               const hIdx = room.history.findIndex(x => x.id === id);
               if (hIdx >= 0) {
-                room.history.splice(hIdx, 1);
+                const [item] = room.history.splice(hIdx, 1);
+                if (role === 'history') removed = { history: true, item, rank: hIdx, revision: room.queueRevision + 1 };
                 room.queueRevision++;
                 room.revision++;
                 return;
@@ -1437,25 +1443,73 @@ export class RoomDurableObject extends DurableObject {
           if (err) { replyErr(err, errStatus); return; }
           if (removed) {
             this.pruneShares();
-            rememberQueueRemoval(room, actor.userId, removed.item, removed.rank, removed.revision);
+            if (removed.current) {
+              rememberQueueEdit(room, actor.userId, {
+                kind: 'current', item: removed.item, position: removed.position,
+              }, removed.revision);
+            } else if (removed.history) {
+              rememberQueueEdit(room, actor.userId, {
+                kind: 'history', items: [removed.item], index: removed.rank,
+              }, removed.revision);
+            } else rememberQueueRemoval(room, actor.userId, removed.item, removed.rank, removed.revision);
           }
           replyOk({ queueRevision: room.queueRevision, undoable: Boolean(removed) });
           return;
         }
-        if (action === 'queue.clear') {
+        if (action === 'queue.undoEdit') {
+          if (!Policy.allowed(room, actor.userId, 'editQueue')) {
+            replyErr('Room queue permission required.', 403);
+            return;
+          }
+          let restored = false;
+          await this.changeQueue(draft => {
+            if (draft.queueRevision !== args.expectedRevision) return;
+            const edit = takeQueueEdit(room, actor.userId, draft.queueRevision);
+            if (!edit) return;
+            if (edit.kind === 'current') {
+              if (draft.media || !Policy.allowed(room, actor.userId, 'chooseMedia')) return;
+              this.loadMediaInStep(draft, edit.item, edit.position, true);
+            } else if (edit.kind === 'bulk') {
+              const start = draft.queue.length - edit.ids.length;
+              if (start < 0 || edit.ids.some((id, i) => draft.queue[start + i].id !== id)) return;
+              draft.queue.splice(start);
+            } else if (edit.kind === 'history') {
+              draft.history.splice(edit.index ?? 0, 0, ...edit.items);
+            } else {
+              if (draft.queue.length) return;
+              draft.queue = edit.items;
+              if (draft.ending?.state === 'finished') draft.ending = { ...draft.ending, state: 'upNext' };
+            }
+            this.syncEndingWithQueue(draft);
+            draft.queueRevision++;
+            draft.revision++;
+            restored = true;
+          });
+          if (!restored) { replyErr('This edit can no longer be undone.', 409); return; }
+          replyOk({ queueRevision: room.queueRevision });
+          return;
+        }
+        if (action === 'queue.clear' || action === 'queue.history.clear') {
           if (!Policy.allowed(this.room, actor.userId, 'editQueue')) {
             replyErr('Room queue permission required.', 403);
             return;
           }
           const revErr = this.checkQueueRevision(args.expectedRevision);
           if (revErr) { replyErr(revErr, 409); return; }
-          await this.changeQueue(room => {
-            room.queue = [];
-            this.syncEndingWithQueue(room);
-            room.queueRevision++;
-            room.revision++;
+          const kind = action === 'queue.clear' ? 'queue' : 'history';
+          let items;
+          await this.changeQueue(draft => {
+            if (args.expectedRevision != null && draft.queueRevision !== args.expectedRevision) return;
+            items = draft[kind];
+            draft[kind] = [];
+            if (kind === 'queue') this.syncEndingWithQueue(draft);
+            draft.queueRevision++;
+            draft.revision++;
           });
-          replyOk({ queueRevision: room.queueRevision });
+          if (!items) { replyErr('Queue changed. Try again.', 409); return; }
+          this.pruneShares();
+          if (items.length) rememberQueueEdit(room, actor.userId, { kind, items }, room.queueRevision);
+          replyOk({ queueRevision: room.queueRevision, undoable: Boolean(items.length) });
           return;
         }
         if (action === 'queue.shuffle' || action === 'queue.undoShuffle') {
@@ -1558,21 +1612,6 @@ export class RoomDurableObject extends DurableObject {
             this.loadMediaInStep(room, fresh, targetPos);
           });
           if (err) { replyErr(err, errStatus); return; }
-          replyOk({ queueRevision: room.queueRevision });
-          return;
-        }
-        if (action === 'queue.history.clear') {
-          if (!Policy.allowed(this.room, actor.userId, 'editQueue')) {
-            replyErr('Room queue permission required.', 403);
-            return;
-          }
-          const revErr = this.checkQueueRevision(args.expectedRevision);
-          if (revErr) { replyErr(revErr, 409); return; }
-          await this.changeQueue(room => {
-            room.history = [];
-            room.queueRevision++;
-            room.revision++;
-          });
           replyOk({ queueRevision: room.queueRevision });
           return;
         }

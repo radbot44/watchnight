@@ -168,7 +168,7 @@ let activeResolved = null;
 let guestName = '';
 // A replay or restore gets a new queue entry ID but retains its fileId.
 const localCopies = new Map();
-let removedCopy;
+let removedCopies;
 const filePages = new Map();
 const SHARE_PREF_KEY = 'watchnight.shareWithRoom';
 let sessionSharePref = (() => {
@@ -398,7 +398,10 @@ const library = mountLibrary($('library-content'), {
     await enqueueLibraryItem(item, true, options);
     return { status: 'applied' };
   },
-  close: () => {},
+  close: () => {
+    $('stage').scrollIntoView({ block: 'start' });
+    $('stage').focus({ preventScroll: true });
+  },
   addToQueue: (item, trigger, options) => enqueueLibraryItem(item, false, { ...options, trigger }),
   addBulkToQueue: async (item, btn) => { await enqueueBulkLibraryItem(item, btn); },
   getPlayer: () => {
@@ -409,6 +412,7 @@ const library = mountLibrary($('library-content'), {
       durable: Boolean(currentRoomId || signedIn),
       hasNext: Boolean(st?.hasNext),
       mediaId: st?.media?.ratingKey || '',
+      mediaServerId: st?.media?.originMachineId || '',
       mediaVersion: st?.mediaVersion || '',
       canPlayback: currentRoomId ? Boolean(st?.you?.canPlayback) : signedIn,
       canManage: currentRoomId ? Boolean(st?.you?.canQueue) : signedIn,
@@ -544,32 +548,33 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
         queueRevision: res.queueRevision ?? st.queueSummary?.queueRevision ?? 0,
       };
     }
-    if (name === 'room.queue.command') {
+    if (name === 'room.queue.command' || name === 'room.history.command') {
       const sub = params.args?.action;
       if (!sub) throw new Error('Missing queue action.');
-      if (sub !== 'remove' && sub !== 'undoRemove') return roomClient.requestCommand(`queue.${sub}`, params.args, opts);
+      const history = name === 'room.history.command';
+      const command = history ? `queue.history.${sub}` : `queue.${sub}`;
+      if (!['remove', 'clear', 'undoRemove', 'undoEdit'].includes(sub)) {
+        return roomClient.requestCommand(command, params.args, opts);
+      }
       const client = roomClient;
-      const entryId = params.args.entryId;
-      const entry = filePages.get('room.queue')?.items.find(item => item.id === entryId);
-      const copy = entry && localCopies.get(entry.fileId);
-      const saved = removedCopy;
-      const result = await client.requestCommand(`queue.${sub}`, params.args, opts);
+      const page = history || params.args.role === 'history' ? 'room.history' : 'room.queue';
+      const entries = params.args.role === 'current' ? [st.queueSummary.current].filter(Boolean) : filePages.get(page)?.items || [];
+      const copies = entries
+        .filter(item => sub === 'clear' || (sub === 'remove' && item.id === params.args.entryId))
+        .map(item => localCopies.get(item.fileId)).filter(Boolean);
+      const saved = removedCopies;
+      const result = await client.requestCommand(command, params.args, opts);
       if (client !== roomClient) return result;
       // Hold only this browser's own copy for Undo. Sharing always requires fresh consent.
-      if (sub === 'remove' && result.undoable && copy) {
-        const held = { entryId, revision: result.queueRevision, copy: { ...copy, shareConsent: false } };
-        removedCopy = held;
-        setTimeout(() => { if (removedCopy === held) removedCopy = undefined; }, QUEUE_UNDO_MS + 3000);
-      } else if (sub === 'undoRemove' && saved?.entryId === entryId && saved.revision === params.args.expectedRevision) {
-        removedCopy = undefined;
-        bindCopy(saved.copy);
+      if (result.undoable && copies.length) {
+        const held = { revision: result.queueRevision, copies: copies.map(copy => ({ ...copy, shareConsent: false })) };
+        removedCopies = held;
+        setTimeout(() => { if (removedCopies === held) removedCopies = undefined; }, QUEUE_UNDO_MS + 3000);
+      } else if ((sub === 'undoRemove' || sub === 'undoEdit') && saved && saved.revision === params.args.expectedRevision) {
+        removedCopies = undefined;
+        for (const copy of saved.copies) bindCopy(copy);
       }
       return result;
-    }
-    if (name === 'room.history.command') {
-      const sub = params.args?.action;
-      if (!sub) throw new Error('Missing history action.');
-      return roomClient.requestCommand(`queue.history.${sub}`, params.args, opts);
     }
     throw new Error(`Unsupported queue request: ${name}`);
   },
@@ -1726,12 +1731,13 @@ async function enqueueBulkLibraryItem(item, btn) {
     if (signal.aborted) return;
     if (!items.length) throw new Error('No playable episodes found.');
     await ensureActiveRoom();
+    const added = queueUI.trackAddition();
     const res = await roomClient.requestCommand('queue.addBulk', { items, truncated });
     const count = Number(res?.added) || items.length;
     const msg = res?.truncated
       ? `Added ${count} episodes (queue limit reached).`
       : `Added ${count} ${count === 1 ? 'episode' : 'episodes'} to queue.`;
-    if (btn) uburoomPopover.show(btn, { text: msg, state: 'success' });
+    if (!added(res, msg) && btn) uburoomPopover.show(btn, { text: msg, state: 'success' });
   } catch (err) {
     if (err.name === 'AbortError') return;
     const msg = err?.message || 'Could not add to queue.';
@@ -1798,11 +1804,12 @@ async function enqueueLibraryItem(item, playNow, options) {
   }
   const startPosition = Number(options?.position) > 0 ? Number(options.position) : 0;
   const { created } = await ensureActiveRoom();
-  await roomClient.requestCommand(playNow ? 'queue.playNow' : 'queue.add', {
+  if (!playNow) return queueUI.add(desc, options?.trigger);
+  await roomClient.requestCommand('queue.playNow', {
     item: desc,
-    ...(playNow && startPosition > 0 ? { startPosition } : {}),
+    ...(startPosition > 0 ? { startPosition } : {}),
   });
-  if (playNow && created) {
+  if (created) {
     $('stage').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 }
@@ -1952,7 +1959,7 @@ function teardownRoom({ renderOutside = true } = {}) {
   roomClient = null;
   currentRoomId = null;
   localCopies.clear();
-  removedCopy = undefined;
+  removedCopies = undefined;
   filePages.clear();
   startup.cancel('queue');
   resetMedia();
@@ -2315,7 +2322,8 @@ $('file-share-toggle').onchange = () => {
 
 async function addLocalFile(copy, title, client, { share = false } = {}) {
   const signer = share ? await direct.prepareOriginSigner() : null;
-  const { fileId, shareId } = await client.requestCommand('queue.add', {
+  const added = queueUI.trackAddition();
+  const result = await client.requestCommand('queue.add', {
     item: {
       file: {
         title,
@@ -2331,11 +2339,13 @@ async function addLocalFile(copy, title, client, { share = false } = {}) {
     },
   });
   if (client !== roomClient) return;
+  const { fileId, shareId } = result;
   const bound = { ...copy, fileId, shareConsent: Boolean(share) };
   bindCopy(bound);
   if (share) {
     await direct.registerConsentedFile(fileId, copy.file, { shareId, signer });
   }
+  added(result, 'Added · ' + title);
 }
 
 function bindCopy(copy) {
