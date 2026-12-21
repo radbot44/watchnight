@@ -960,11 +960,6 @@
   body.file-view .queue-no-current .queue-now-playing button {
     display: none;
   }
-  @container queue (max-width: 440px) {
-    body.file-view:not([data-layout='phone']) .queue-up-next {
-      display: none;
-    }
-  }
   @container queue (max-width: 342px) {
     body[data-layout='phone'] .queue-header:has(#queue-upload-open:not([hidden])) .queue-up-next {
       display: none;
