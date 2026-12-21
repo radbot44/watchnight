@@ -1,4 +1,7 @@
-import { ENDING_COUNTDOWN_MS, endingState, historyReplayPlan, rememberQueueRemoval, takeQueueRemoval } from '../upstream/uburoom/shared/queue-rules.mjs';
+import {
+  ENDING_COUNTDOWN_MS, endingState, historyReplayPlan, rememberQueueRemoval, takeQueueRemoval,
+  shuffleQueue, rememberQueueShuffle, takeQueueShuffle,
+} from '../upstream/uburoom/shared/queue-rules.mjs';
 import { queueExtension, queueWrite, restoreQueue } from './queue.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import { sanitizeDirectIceServers, validDirectSdp } from '../upstream/uburoom/shared/direct-file.mjs';
@@ -1455,25 +1458,33 @@ export class RoomDurableObject extends DurableObject {
           replyOk({ queueRevision: room.queueRevision });
           return;
         }
-        if (action === 'queue.shuffle') {
+        if (action === 'queue.shuffle' || action === 'queue.undoShuffle') {
           if (!Policy.allowed(this.room, actor.userId, 'editQueue')) {
             replyErr('Room queue permission required.', 403);
             return;
           }
           const revErr = this.checkQueueRevision(args.expectedRevision);
           if (revErr) { replyErr(revErr, 409); return; }
-          if (room.queue.length >= 2) {
-            await this.changeQueue(room => {
-              for (let i = room.queue.length - 1; i > 0; i--) {
-                const j = Math.floor(Math.random() * (i + 1));
-                [room.queue[i], room.queue[j]] = [room.queue[j], room.queue[i]];
-              }
-              this.syncEndingWithQueue(room);
-              room.queueRevision++;
-              room.revision++;
-            });
-          }
-          replyOk({ queueRevision: room.queueRevision });
+          const undo = action === 'queue.undoShuffle';
+          let order, restored = false;
+          await this.changeQueue(draft => {
+            if (undo) {
+              if (draft.queueRevision !== args.expectedRevision) return;
+              const items = takeQueueShuffle(room, actor.userId, draft.queue, draft.queueRevision);
+              if (!items) return;
+              draft.queue = items;
+              restored = true;
+            } else {
+              if (draft.queue.length < 2) return;
+              order = shuffleQueue(draft.queue, max => Math.floor(Math.random() * max));
+            }
+            this.syncEndingWithQueue(draft);
+            draft.queueRevision++;
+            draft.revision++;
+          });
+          if (undo && !restored) { replyErr('This shuffle can no longer be undone.', 409); return; }
+          if (order) rememberQueueShuffle(room, actor.userId, order, room.queueRevision);
+          replyOk({ queueRevision: room.queueRevision, undoable: Boolean(order) });
           return;
         }
         if (action === 'queue.next' || action === 'media.next') {

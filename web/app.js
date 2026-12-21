@@ -387,6 +387,7 @@ function handlePopstate() {
 window.addEventListener('popstate', handlePopstate);
 
 const library = mountLibrary($('library-content'), {
+  getQueuePage: () => queueUI.upcomingPage(),
   startup,
   request: plexAdapter.request,
   artwork: plexAdapter.artwork,
@@ -515,6 +516,7 @@ function fileById(id) {
 }
 
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
+  onQueuePage: () => library.refreshQueuePosition(),
   toasts: uburoomToasts.create($('watch-toasts'), { stage: $('stage') }),
   startup,
   request: async (name, params = {}, opts = {}) => {

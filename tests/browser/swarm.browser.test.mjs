@@ -243,18 +243,24 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.locator('.library-home-card').filter({ hasText: 'Movies' }).first().click();
     await page.locator('.library-tile .library-title').filter({ hasText: 'Switch test' }).first().click();
     const next = page.locator('.library-detail-actions .library-queue-next');
+    const position = page.locator('.library-queue-position');
     await page.waitForSelector('.library-detail-actions .library-queue-add');
     assert.ok(await next.isHidden());
+    assert.equal(await position.textContent(), '');
     await page.click('.library-detail-actions .library-queue-add');
     await next.waitFor();
+    await position.filter({ hasText: '#1 in queue' }).waitFor();
     const original = await page.evaluate(() => window.plexProbe.state.queueSummary.next.id);
     await next.click();
     await peer.waitForFunction(() => window.plexProbe.state.queueSummary.pendingCount === 2);
+    await position.filter({ hasText: '#1 in queue' }).waitFor();
     assert.notEqual(await peer.evaluate(() => window.plexProbe.state.queueSummary.next.id), original);
     await page.click('[data-toast="queue-undo"] .watch-toast-action');
     await peer.waitForFunction(() => window.plexProbe.state.queueSummary.pendingCount === 1);
     assert.equal(await peer.evaluate(() => window.plexProbe.state.queueSummary.next.id), original);
     assert.equal(await page.evaluate(() => window.plexProbe.state.mediaVersion), version);
+    await page.click('.queue-entry .queue-action-remove');
+    await page.waitForFunction(() => document.querySelector('.library-queue-position')?.textContent === '');
   });
 
   test(engine + ' Plex guest can sign in and watch in the same room', {
@@ -490,8 +496,16 @@ for (const engine of ['Chromium', 'Firefox']) {
     }
     const playNext = page.getByRole('button', { name: 'Play next', exact: true });
     assert.equal(await playNext.count(), 1);
-    await playNext.click();
     const titles = page.locator('#queue-upcoming-list .queue-entry-title');
+    const original = await titles.allTextContents();
+    await page.click('#queue-shuffle');
+    const shuffleNotice = page.locator('[data-toast="queue-undo"]').filter({ hasText: 'Queue shuffled' });
+    await shuffleNotice.waitFor();
+    assert.notDeepEqual(await titles.allTextContents(), original);
+    await shuffleNotice.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(order => Array.from(document.querySelectorAll('#queue-upcoming-list .queue-entry-title'),
+      el => el.textContent).join() === order.join(), original);
+    await playNext.click();
     await titles.first().filter({ hasText: 'Fourth' }).waitFor();
     assert.deepEqual(await titles.allTextContents(), ['Fourth', 'Second', 'Third']);
     assert.match(await page.innerText('.queue-now-playing-title'), /First/);

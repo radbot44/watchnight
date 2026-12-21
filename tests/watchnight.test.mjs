@@ -445,6 +445,30 @@ test('Play next adds only one new Plex occurrence and Undo removes just that occ
   assert.equal(host.state.mediaVersion, version);
 });
 
+test('Undo shuffle belongs to the editor and preserves duplicate occurrences and subsequent edits', async t => {
+  const id = await createRoom();
+  const host = await join(t, id);
+  const viewer = await join(t, id);
+  for (const n of [1, 2, 2]) await host.command('queue.add', { item: item(n) });
+  const before = await host.command('queue.list');
+  const version = host.state.mediaVersion;
+  const shuffle = () => host.command('queue.shuffle', { expectedRevision: host.state.queueSummary.queueRevision });
+  const undo = (actor, expectedRevision) => actor.command('queue.undoShuffle', { expectedRevision });
+  const shuffled = await shuffle();
+  assert.equal(shuffled.undoable, true);
+  assert.equal(host.state.queueSummary.next.id, before.items[1].id);
+  assert.equal((await undo(viewer, shuffled.queueRevision)).ok, false);
+  assert.ok((await undo(host, shuffled.queueRevision)).ok);
+  assert.deepEqual((await host.command('queue.list')).items, before.items);
+  assert.equal((await undo(host, host.state.queueSummary.queueRevision)).ok, false);
+  const again = await shuffle();
+  await host.command('queue.add', { item: item(3) });
+  assert.equal((await undo(host, again.queueRevision)).ok, false);
+  assert.equal((await undo(host, host.state.queueSummary.queueRevision)).ok, false);
+  assert.equal(host.state.queueSummary.pendingCount, 3);
+  assert.equal(host.state.mediaVersion, version);
+});
+
 test('file queue keeps distinct copies through reorder, advance and replay', async t => {
   const id = await createRoom();
   const host = await join(t, id);
