@@ -961,10 +961,18 @@
     display: none;
   }
   @container queue (max-width: 342px) {
-    body[data-layout='phone'] .queue-header:has(#queue-upload-open:not([hidden])) .queue-up-next {
-      display: none;
+    body[data-layout='phone'] .queue-header:has(.queue-up-next:not([hidden])) {
+      gap: var(--space-8);
+    }
+    body[data-layout='phone'] .queue-up-next {
+      font-size: var(--font-size-12);
     }
     body.file-view:not([data-layout='phone']) #queue-upload-open .watch-control-label {
+      display: none;
+    }
+  }
+  @container queue (max-width: 308px) {
+    body[data-layout='phone'] .queue-header:has(.queue-up-next:not([hidden])) #queue-upload-open .watch-control-label {
       display: none;
     }
   }

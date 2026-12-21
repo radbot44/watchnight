@@ -549,7 +549,14 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await playNext.count(), 1);
     const titles = page.locator('#queue-upcoming-list .queue-entry-title');
     const original = await titles.allTextContents();
+    await sameRow('#queue-up-next:visible, #queue-upload-open:visible', 2);
+    await page.locator('#queue-up-next').press('Enter');
+    await page.waitForFunction(() =>
+      document.activeElement === document.querySelector('#queue-upcoming-list .queue-entry'));
+    assert.match(await page.innerText('.queue-now-playing-title'), /First/);
     await page.click('#queue-clear-queue');
+    assert.equal(await page.innerText('#room-confirm-title'), 'Clear 3 upcoming videos?');
+    assert.equal(await page.innerText('#room-confirm-yes'), 'Clear queue');
     await page.click('#room-confirm-yes');
     await page.locator('[data-toast="queue-undo"]').filter({ hasText: 'Queue cleared' }).waitFor();
     await page.keyboard.press('Meta+z');
@@ -560,6 +567,7 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.click('#queue-shuffle');
     const shuffleNotice = page.locator('[data-toast="queue-undo"]').filter({ hasText: 'Queue shuffled' });
     await shuffleNotice.waitFor();
+    await shuffleNotice.locator('.watch-toast-countdown').waitFor();
     assert.notDeepEqual(await titles.allTextContents(), original);
     await shuffleNotice.getByRole('button', { name: 'Undo', exact: true }).click();
     await page.waitForFunction(order => Array.from(document.querySelectorAll('#queue-upcoming-list .queue-entry-title'),
@@ -581,6 +589,13 @@ for (const engine of ['Chromium', 'Firefox']) {
     const add = await page.locator('#queue-upload-open').boundingBox();
     const auto = await page.locator('#queue-autoplay').boundingBox();
     assert.ok(auto.y >= add.y && auto.y < add.y + add.height);
+    await page.click('#queue-clear-history');
+    assert.equal(await page.innerText('#room-confirm-title'), 'Clear 1 history entry?');
+    assert.equal(await page.innerText('#room-confirm-yes'), 'Clear history');
+    await page.click('#room-confirm-yes');
+    await page.locator('[data-toast="queue-undo"]').filter({ hasText: 'History cleared' }).waitFor();
+    await page.keyboard.press('Control+z');
+    await page.waitForSelector('#queue-clear-history:enabled');
   });
 
   test(engine + ' drops a video, confirms sharing and rejoins from a new tab', {
