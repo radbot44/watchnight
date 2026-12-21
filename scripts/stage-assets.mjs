@@ -169,7 +169,7 @@ export function stageAssets() {
   mkdirSync(join(out, 'styles'), { recursive: true });
   writeFileSync(join(out, 'styles', 'uburoom.css'), versionFont(cssBundle));
 
-  for (const rel of ['playback-policy.mjs', 'icons-data.mjs', 'room-protocol.mjs', 'library-progress.mjs', 'library-cards.mjs', 'upload-index.mjs', 'ubumfa.mjs', 'direct-cache.mjs', 'direct-diagnostics.mjs', 'direct-integrity.mjs', 'direct-file.mjs', 'direct-swarm.mjs', 'direct-room.mjs', 'sync']) {
+  for (const rel of ['playback-policy.mjs', 'icons-data.mjs', 'room-protocol.mjs', 'queue-rules.mjs', 'library-progress.mjs', 'library-cards.mjs', 'upload-index.mjs', 'ubumfa.mjs', 'direct-cache.mjs', 'direct-diagnostics.mjs', 'direct-integrity.mjs', 'direct-file.mjs', 'direct-swarm.mjs', 'direct-room.mjs', 'sync']) {
     copy(join(upShared, rel), join(out, 'shared', rel));
   }
 

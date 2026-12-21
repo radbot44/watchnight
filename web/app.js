@@ -1368,10 +1368,9 @@ function renderRoster(st) {
     nameCell.className = 'room-roster-name-cell';
     const nameText = document.createElement('span');
     nameText.className = 'room-roster-name';
-    nameText.classList.toggle('guest-name', Boolean(v.guest));
-    nameText.textContent = v.userId === st.you?.userId ? `${v.name} (you)` : v.name;
-    nameText.title = nameText.textContent;
+    nameText.title = v.name;
     nameCell.append(nameText);
+    uburoomControls.setRosterName(nameText, v.name, { guest: v.guest, self: v.userId === st.you?.userId });
 
     const readyCell = document.createElement('span');
     readyCell.className = 'room-roster-sync-quality';

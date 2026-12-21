@@ -1,4 +1,4 @@
-import { endingState, historyReplayPlan } from '../upstream/uburoom/shared/queue-rules.mjs';
+import { ENDING_COUNTDOWN_MS, endingState, historyReplayPlan } from '../upstream/uburoom/shared/queue-rules.mjs';
 import { queueExtension, queueWrite, restoreQueue } from './queue.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import { sanitizeDirectIceServers, validDirectSdp } from '../upstream/uburoom/shared/direct-file.mjs';
@@ -18,7 +18,6 @@ import {
 
 const EMPTY_TTL_MS = 6 * 3600_000;
 const HEARTBEAT_MS = 4_000;
-const ENDING_COUNTDOWN_MS = 10_000;
 const EOF_EARLY_MARGIN_SEC = 15;
 const EOF_IMMEDIATE_MARGIN_SEC = 3;
 const MAX_QUEUE = 100;
