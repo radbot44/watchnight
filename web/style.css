@@ -1018,6 +1018,10 @@
     }
     body[data-layout='phone'] #copy-invite svg { display: none; }
   }
+  /* Keep Room and the viewer count on one line beside the invite actions. */
+  @container (max-width: 275px) {
+    body[data-layout='phone'] :is(#share-invite, #room-invite:not(.wn-more-invites)) svg { display: none; }
+  }
   body[data-layout='phone'] #queue-panel {
     .queue-header-actions:has(#queue-upload-open:not([hidden])) { flex: 1; justify-content: space-between; }
     #queue-upload-open { min-height: 44px; }
