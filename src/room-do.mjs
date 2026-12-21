@@ -1238,10 +1238,15 @@ export class RoomDurableObject extends DurableObject {
           return;
         }
         if (action === 'queue.add' || action === 'queue.playNow') {
+          const playNext = action === 'queue.add' && args.playNext === true;
           const isInitial = !this.room.media && !room.queue.length;
           const cap = action === 'queue.playNow' && !isInitial ? 'chooseMedia' : 'addQueue';
-          if (!Policy.allowed(this.room, actor.userId, cap)) {
+          if (!Policy.allowed(this.room, actor.userId, cap) || (playNext && !Policy.allowed(room, actor.userId, 'editQueue'))) {
             replyErr('Room queue permission required.', 403);
+            return;
+          }
+          if (playNext && (!room.queue.length || args.expectedRevision !== room.queueRevision)) {
+            replyErr('Queue changed; refresh before editing', 409);
             return;
           }
           const file = args.item?.file;
@@ -1270,7 +1275,8 @@ export class RoomDurableObject extends DurableObject {
               err = `Queue limit reached (maximum ${MAX_QUEUE} upcoming items).`;
               return;
             } else {
-              room.queue.push(item);
+              if (playNext) room.queue.unshift(item);
+              else room.queue.push(item);
               this.syncEndingWithQueue(room);
               room.queueRevision++;
               room.revision++;
@@ -1292,6 +1298,7 @@ export class RoomDurableObject extends DurableObject {
           if (err) { replyErr(err, 400); return; }
           replyOk({
             queueRevision: room.queueRevision,
+            ...(playNext ? { added: { id: item.id } } : {}),
             ...(item.fileId ? { fileId: item.fileId } : {}),
             ...(createdShareId ? { shareId: createdShareId } : {}),
           });

@@ -424,6 +424,27 @@ test('undo belongs to the remover, restores rank once and leaves sharing stopped
   assert.equal((await host.command('queue.undoRemove', { ...args, expectedRevision: after.queueRevision })).ok, false);
 });
 
+test('Play next adds only one new Plex occurrence and Undo removes just that occurrence', async t => {
+  const host = await join(t, await createRoom());
+  await host.command('queue.add', { item: item(1) });
+  await host.command('queue.add', { item: item(2) });
+  const version = host.state.mediaVersion;
+  const before = await host.command('queue.list');
+  const add = () => host.command('queue.add', {
+    item: item(2), playNext: true, expectedRevision: before.queueRevision,
+  });
+  const result = await add();
+  assert.equal(result.queueRevision, before.queueRevision + 1);
+  assert.equal((await add()).status, 409);
+  const after = await host.command('queue.list');
+  assert.deepEqual(after.items.map(entry => entry.id), [result.added.id, before.items[0].id]);
+  assert.ok((await host.command('queue.remove', {
+    entryId: result.added.id, role: 'upcoming', expectedRevision: result.queueRevision,
+  })).ok);
+  assert.deepEqual((await host.command('queue.list')).items, before.items);
+  assert.equal(host.state.mediaVersion, version);
+});
+
 test('file queue keeps distinct copies through reorder, advance and replay', async t => {
   const id = await createRoom();
   const host = await join(t, id);

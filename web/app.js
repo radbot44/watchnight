@@ -396,7 +396,7 @@ const library = mountLibrary($('library-content'), {
     return { status: 'applied' };
   },
   close: () => {},
-  addToQueue: async item => { await enqueueLibraryItem(item, false); },
+  addToQueue: (item, trigger, options) => enqueueLibraryItem(item, false, { ...options, trigger }),
   addBulkToQueue: async (item, btn) => { await enqueueBulkLibraryItem(item, btn); },
   getPlayer: () => {
     const st = roomClient?.getState();
@@ -404,12 +404,14 @@ const library = mountLibrary($('library-content'), {
     return {
       id: currentRoomId,
       durable: Boolean(currentRoomId || signedIn),
+      hasNext: Boolean(st?.hasNext),
       mediaId: st?.media?.ratingKey || '',
       mediaVersion: st?.mediaVersion || '',
       canPlayback: currentRoomId ? Boolean(st?.you?.canPlayback) : signedIn,
       canManage: currentRoomId ? Boolean(st?.you?.canQueue) : signedIn,
       capabilities: {
         addQueue: currentRoomId ? Boolean(st?.you?.canQueue) : signedIn,
+        editQueue: Boolean(currentRoomId && st?.you?.canEditQueue),
         chooseMedia: currentRoomId ? Boolean(st?.you?.canChooseMedia) : signedIn,
       },
     };
@@ -1780,11 +1782,16 @@ async function ensureActiveRoom() {
 async function enqueueLibraryItem(item, playNow, options) {
   const server = plexAdapter.findServer(item.serverId);
   if (!server) return;
+  const revision = roomClient?.getState()?.queueSummary?.queueRevision;
   const rawId = String(item.id).split(':')[0];
   const { signal } = roomWork;
   const full = await getMetadata(server, rawId, signal);
   signal.throwIfAborted();
   const desc = buildMediaDescriptor(server, full || { ratingKey: rawId, title: item.title }, auth.user?.name || 'Viewer');
+  if (options?.playNext) {
+    if (roomClient?.getState()?.queueSummary?.queueRevision !== revision) throw new Error('Queue changed. Try again.');
+    return queueUI.add(desc, options.trigger, { playNext: true });
+  }
   const startPosition = Number(options?.position) > 0 ? Number(options.position) : 0;
   const { created } = await ensureActiveRoom();
   await roomClient.requestCommand(playNow ? 'queue.playNow' : 'queue.add', {

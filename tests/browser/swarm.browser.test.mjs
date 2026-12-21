@@ -235,6 +235,28 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await page.inputValue('#audio-track'), '13');
   });
 
+  test(engine + ' Plex Media offers Play next when the queue has an upcoming title', {
+    skip: plexSkip, timeout: 60000,
+  }, async t => {
+    const { page, peer } = await plexPair(t, false);
+    const version = await page.evaluate(() => window.plexProbe.state.mediaVersion);
+    await page.locator('.library-home-card').filter({ hasText: 'Movies' }).first().click();
+    await page.locator('.library-tile .library-title').filter({ hasText: 'Switch test' }).first().click();
+    const next = page.locator('.library-detail-actions .library-queue-next');
+    await page.waitForSelector('.library-detail-actions .library-queue-add');
+    assert.ok(await next.isHidden());
+    await page.click('.library-detail-actions .library-queue-add');
+    await next.waitFor();
+    const original = await page.evaluate(() => window.plexProbe.state.queueSummary.next.id);
+    await next.click();
+    await peer.waitForFunction(() => window.plexProbe.state.queueSummary.pendingCount === 2);
+    assert.notEqual(await peer.evaluate(() => window.plexProbe.state.queueSummary.next.id), original);
+    await page.click('[data-toast="queue-undo"] .watch-toast-action');
+    await peer.waitForFunction(() => window.plexProbe.state.queueSummary.pendingCount === 1);
+    assert.equal(await peer.evaluate(() => window.plexProbe.state.queueSummary.next.id), original);
+    assert.equal(await page.evaluate(() => window.plexProbe.state.mediaVersion), version);
+  });
+
   test(engine + ' Plex guest can sign in and watch in the same room', {
     skip: plexSkip, timeout: 60000,
   }, async t => {
@@ -447,13 +469,23 @@ for (const engine of ['Chromium', 'Firefox']) {
         assert.ok(await page.isVisible('#queue-clear-queue'));
         assert.ok(await page.isHidden('#queue-clear-history'));
         assert.ok(await page.isHidden('#queue-shuffle'));
-        await page.click('.queue-finish');
+        // Scrolling dismisses the tooltip. Finish scrolling before activating the button.
+        const finish = page.locator('.queue-finish');
+        await finish.scrollIntoViewIfNeeded();
+        await finish.click();
         await page.locator('.watch-popover.visible').filter({ hasText: '2 videos' }).waitFor();
         await page.click('.queue-entry .queue-action-remove');
         await page.waitForSelector('.queue-entry', { state: 'detached' });
         await page.click('[data-toast="queue-undo"] .watch-toast-action');
         await page.locator('.queue-entry').filter({ hasText: title }).waitFor();
-        assert.match(await page.innerText('.queue-entry'), /Local copy/);
+        const status = page.locator('.queue-entry .direct-status');
+        // At 320px, browsers with overlay scrollbars can still fit the full label.
+        assert.match(await status.innerText(), /^Local( copy)?$/);
+        assert.ok(await status.locator(':scope > span').evaluate(el => el.scrollWidth <= el.clientWidth));
+        await page.setViewportSize({ width: 420, height: 800 });
+        await page.locator('.queue-entry .direct-copy-suffix').waitFor();
+        assert.equal(await status.innerText(), 'Local copy');
+        await page.setViewportSize({ width: 320, height: 568 });
       }
     }
     const playNext = page.getByRole('button', { name: 'Play next', exact: true });
@@ -463,6 +495,11 @@ for (const engine of ['Chromium', 'Firefox']) {
     await titles.first().filter({ hasText: 'Fourth' }).waitFor();
     assert.deepEqual(await titles.allTextContents(), ['Fourth', 'Second', 'Third']);
     assert.match(await page.innerText('.queue-now-playing-title'), /First/);
+    await page.click('[data-toast="queue-undo"] .watch-toast-action');
+    await titles.first().filter({ hasText: 'Second' }).waitFor();
+    assert.deepEqual(await titles.allTextContents(), ['Second', 'Third', 'Fourth']);
+    await playNext.click();
+    await titles.first().filter({ hasText: 'Fourth' }).waitFor();
     await page.click('.queue-current-skip');
     await page.waitForSelector('#queue-clear-history:enabled');
     assert.match(await page.innerText('.queue-now-playing-title'), /Fourth/);
