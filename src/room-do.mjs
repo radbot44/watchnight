@@ -1,6 +1,6 @@
 import {
-  ENDING_COUNTDOWN_MS, endingState, historyReplayPlan, rememberQueueRemoval, takeQueueRemoval,
-  shuffleQueue, rememberQueueShuffle, takeQueueShuffle, rememberQueueEdit, takeQueueEdit,
+  ENDING_COUNTDOWN_MS, endingState, historyReplayPlan, rememberQueueRemoval, findQueueRemoval,
+  shuffleQueue, rememberQueueShuffle, findQueueShuffle, rememberQueueEdit, findQueueEdit,
 } from '../upstream/uburoom/shared/queue-rules.mjs';
 import { queueExtension, queueWrite, restoreQueue } from './queue.mjs';
 import { DurableObject } from 'cloudflare:workers';
@@ -1376,7 +1376,7 @@ export class RoomDurableObject extends DurableObject {
           let restored = false;
           await this.changeQueue(draft => {
             if (draft.queueRevision !== args.expectedRevision || draft.queue.length >= MAX_QUEUE) return;
-            const saved = takeQueueRemoval(room, actor.userId, args.entryId, draft.queueRevision);
+            const saved = findQueueRemoval(room, actor.userId, args.entryId, draft.queueRevision);
             if (!saved) return;
             // Restore the occurrence only. Removed sharing grants stay revoked.
             draft.queue.splice(saved.rank, 0, saved.item);
@@ -1464,7 +1464,7 @@ export class RoomDurableObject extends DurableObject {
           let restored = false;
           await this.changeQueue(draft => {
             if (draft.queueRevision !== args.expectedRevision) return;
-            const edit = takeQueueEdit(room, actor.userId, draft.queueRevision);
+            const edit = findQueueEdit(room, actor.userId, draft.queueRevision);
             if (!edit) return;
             if (edit.kind === 'current') {
               if (draft.media || !Policy.allowed(room, actor.userId, 'chooseMedia')) return;
@@ -1524,7 +1524,7 @@ export class RoomDurableObject extends DurableObject {
           await this.changeQueue(draft => {
             if (undo) {
               if (draft.queueRevision !== args.expectedRevision) return;
-              const items = takeQueueShuffle(room, actor.userId, draft.queue, draft.queueRevision);
+              const items = findQueueShuffle(room, actor.userId, draft.queue, draft.queueRevision);
               if (!items) return;
               draft.queue = items;
               restored = true;

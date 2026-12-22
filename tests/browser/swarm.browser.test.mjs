@@ -578,7 +578,9 @@ for (const engine of ['Chromium', 'Firefox']) {
     const shuffleNotice = page.locator('[data-toast="queue-undo"]').filter({ hasText: 'Queue shuffled' });
     await shuffleNotice.waitFor();
     await shuffleNotice.locator('.watch-toast-countdown').waitFor();
-    assert.notDeepEqual(await titles.allTextContents(), original);
+    // Undo is offered before the list reloads.
+    await page.waitForFunction(order => Array.from(document.querySelectorAll('#queue-upcoming-list .queue-entry-title'),
+      el => el.textContent).join() !== order.join(), original);
     await shuffleNotice.getByRole('button', { name: 'Undo', exact: true }).click();
     await page.waitForFunction(order => Array.from(document.querySelectorAll('#queue-upcoming-list .queue-entry-title'),
       el => el.textContent).join() === order.join(), original);

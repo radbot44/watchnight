@@ -475,6 +475,47 @@ test('Undo batches, clears and history edits once without restarting media or fi
   assert.equal(files.state.directShares.length, 0);
 });
 
+test('an Undo whose save fails can be retried once and still leaves sharing stopped', async t => {
+  const failing = await unstable_dev('tests/helpers/failing-save-worker.mjs', {
+    local: true, persist: false, port: 0, inspectorPort: 0, envFiles: [], logLevel: 'error',
+    experimental: { watch: false, disableDevRegistry: true, disableExperimentalWarning: true },
+  });
+  t.after(() => failing.stop());
+  const origin = 'http://127.0.0.1:' + failing.port;
+  const id = await createRoom(origin);
+  const host = await join(t, id, undefined, origin);
+  for (let i = 0; i < 3; i++) {
+    await host.command('queue.add', { item: { file: { title: 'Clip ' + i, durationMs: 120000, share: true } } });
+  }
+  const lineup = async () => [
+    host.state.media?.fileId, ...(await host.command('queue.list')).items.map(entry => entry.id),
+  ];
+  const [entryId] = (await host.command('queue.list')).items.map(entry => entry.id);
+  for (const [action, args, undoAction, undoArgs] of [
+    ['queue.shuffle', {}, 'queue.undoShuffle', {}],
+    ['queue.remove', { entryId, role: 'upcoming' }, 'queue.undoRemove', { entryId }],
+    ['queue.clear', {}, 'queue.undoEdit', {}],
+    ['queue.remove', { entryId: host.state.media.id, role: 'current' }, 'queue.undoEdit', {}],
+  ]) {
+    const before = await lineup();
+    const edit = await host.command(action, { ...args, expectedRevision: host.state.queueSummary.queueRevision });
+    assert.equal(edit.undoable, true, action);
+    const edited = await lineup();
+    const shares = host.state.directShares.map(share => share.id);
+    const undo = () => host.command(undoAction, { ...undoArgs, expectedRevision: edit.queueRevision });
+    assert.ok((await fetch(origin + '/api/fail-next-save/' + id)).ok);
+    assert.equal((await undo()).status, 503, action);
+    assert.deepEqual(await lineup(), edited, action);
+    assert.equal(host.state.queueSummary.queueRevision, edit.queueRevision, action);
+    assert.equal((await undo()).ok, true, action);
+    assert.deepEqual(await lineup(), before, action);
+    assert.deepEqual(host.state.directShares.map(share => share.id), shares, action);
+    assert.equal((await undo()).ok, false, action);
+    assert.deepEqual(await lineup(), before, action);
+  }
+  assert.equal(host.state.directShares.length, 0);
+});
+
 test('Play next adds only one new Plex occurrence and Undo removes just that occurrence', async t => {
   const host = await join(t, await createRoom());
   await host.command('queue.add', { item: item(1) });
