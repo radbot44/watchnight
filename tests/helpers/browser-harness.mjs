@@ -210,11 +210,12 @@ export async function addFileInDialog(page, filePath, title, { share = true } = 
   }
   await page.locator('#file-submit').click();
   await page.waitForFunction(
-    () => !document.querySelector('#file-dialog').open || !document.querySelector('#file-error').hidden,
+    () => !document.querySelector('#file-dialog').open ||
+      document.querySelector('#file-dialog [role="alert"]:not([hidden])'),
     null,
     { timeout: 25_000 },
   );
-  const error = page.locator('#file-error');
+  const error = page.locator('#file-dialog [role="alert"]:visible').first();
   if (await error.isVisible()) assert.fail('File dialog: ' + await error.innerText());
 }
 

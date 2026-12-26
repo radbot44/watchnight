@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { statSync } from 'node:fs';
 import { after, before, test } from 'node:test';
+import qrcode from 'qrcode-generator';
 import {
   addFileInDialog,
   assertCleanCollector,
@@ -63,6 +64,21 @@ async function selectTrack(page, id, value) {
   await page.click('#tracks-open');
   await page.click('#settings-' + id);
   await page.click(`#player-settings-choices button[data-value="${value}"]`);
+}
+
+async function watchBounds(page, ...selectors) {
+  const boxes = () => Promise.all(selectors.map(selector => page.locator(selector).boundingBox()));
+  const before = await boxes();
+  return async () => {
+    const after = await boxes();
+    for (const [i, selector] of selectors.entries()) {
+      assert.ok(before[i] && after[i], selector + ' must stay visible');
+      for (const key of ['x', 'y', 'width', 'height']) {
+        assert.ok(Math.abs(before[i][key] - after[i][key]) <= 1,
+          selector + ' changed ' + key + ' from ' + before[i][key] + ' to ' + after[i][key]);
+      }
+    }
+  };
 }
 
 async function joinWithCopy(page, file) {
@@ -137,12 +153,15 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('#stage').hover();
     await page.click('#tracks-open');
+    await page.waitForSelector('#tracks-dialog:modal');
+    const settingsStable = await watchBounds(page, '.player-settings-body', '#tracks-close');
     plan.refuse = '8000';
     await Promise.all([
       page.waitForRequest(r => r.method() === 'PUT' && new URL(r.url()).searchParams.get('audioStreamID') === '12'),
       page.selectOption('#tracks-dialog:modal #audio-track', '13'),
     ]);
     await page.locator('#tracks-dialog:modal [role=status]').filter({ hasText: /could not switch/i }).waitFor({ timeout: 5000 });
+    await settingsStable();
     await page.click('#tracks-close');
     await page.locator('#switch-status').filter({ hasText: /could not switch/i }).waitFor({ timeout: 5000 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -233,6 +252,19 @@ for (const engine of ['Chromium', 'Firefox']) {
     const skew = Math.abs(1000 * (a.time - b.time) - (a.at - b.at));
     assert.ok(skew < 250, `Returned to Original ${skew.toFixed()} ms out of sync`);
     assert.equal(await page.inputValue('#audio-track'), '13');
+  });
+
+  test(engine + ' Plex queue titles open Media instead of the personal copy chooser', {
+    skip: plexSkip, timeout: 60000,
+  }, async t => {
+    const { page } = await plexPair(t, true);
+    const title = page.locator('.queue-now-playing-title');
+    const action = 'View in library: ' + await title.innerText();
+    assert.equal(await title.getAttribute('title'), action);
+    assert.equal(await title.getAttribute('aria-label'), action);
+    await title.press('Enter');
+    await page.waitForSelector('.library-detail-actions');
+    assert.ok(await page.isHidden('#file-dialog'));
   });
 
   test(engine + ' Plex Media offers Play next, keyboard Undo, Now playing and duplicate links', {
@@ -353,6 +385,55 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await guest.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
   });
 
+  test(engine + ' lets a Plex spectator recheck a missing source without accidentally pausing the room', {
+    skip: plexSkip, timeout: 60000,
+  }, async t => {
+    const { page } = await plexPair(t, false);
+    const guest = await (engine === 'Chromium' ? chrom : ff).newPage({
+      viewport: { width: 390, height: 844 }, hasTouch: true,
+    });
+    t.after(() => guest.close());
+    const commands = [];
+    guest.on('websocket', socket => socket.on('framesent', ({ payload }) => {
+      const msg = JSON.parse(payload);
+      if (msg.type === 'command' && msg.action.startsWith('media.')) commands.push(msg.action);
+    }));
+    const url = page.url();
+    await joinViewer(guest, server.origin, url, 104, false, true);
+    const resources = '**/resources*';
+    await guest.route(resources, route => route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: [] }));
+    await guest.click('#file-start');
+    await guest.click('#file-submit');
+    await guest.click('#spectator-signin');
+    await guest.waitForSelector('#plex-retry');
+    assert.match(await guest.innerText('#empty-hint'), /No Plex servers are reachable/);
+    await guest.tap('#stage');
+    await guest.focus('#stage');
+    await guest.keyboard.press('k');
+    await advancing(page);
+    assert.deepEqual(commands, []);
+    await guest.getByRole('button', { name: 'Pause room' }).click();
+    await page.waitForFunction(() => window.plexProbe.state.state.paused);
+    await guest.getByRole('button', { name: 'Play room' }).click();
+    await advancing(page);
+    await guest.unroute(resources);
+    const metadata = '**/library/metadata/1?*';
+    await guest.route(metadata, route => route.fulfill({ json: { MediaContainer: { Metadata: [] } } }));
+    await guest.click('#section-tab-media');
+    await guest.click('#library-retry');
+    await guest.locator('#empty-hint').filter({ hasText: 'No matching video' }).waitFor();
+    await guest.unroute(metadata);
+    await guest.route(metadata, route => route.fulfill({ status: 403 }));
+    await guest.click('#plex-retry');
+    await guest.locator('#empty-hint').filter({ hasText: 'denied access' }).waitFor();
+    await guest.unroute(metadata);
+    await guest.click('#plex-retry');
+    await guest.waitForFunction(() => window.plexProbe.frame?.time > 0.5);
+    assert.equal(guest.url(), url);
+    assert.ok(await guest.isHidden('#library-unavailable'));
+    assert.ok(await guest.isHidden('#room-playback'));
+  });
+
   test(engine + ' keeps GitHub inside About and shows the next theme in the header', {
     skip: SKIP_REASON, timeout: 30000,
   }, async t => {
@@ -447,7 +528,9 @@ for (const engine of ['Chromium', 'Firefox']) {
     const generated = await page.inputValue('#guest-name');
     await page.click('#guest-name');
     assert.equal(await selected('#guest-name'), generated);
+    const consentStable = await watchBounds(page, '#file-share-toggle', '#file-submit');
     await page.uncheck('#file-share-toggle');
+    await consentStable();
     await page.tap('#file-submit');
     await page.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
     await page.reload();
@@ -478,6 +561,126 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await selected('#guest-name'), '');
   });
 
+  test(engine + ' opens a scrolled invite at the player and identifies viewers and queue entries on phones', {
+    skip: SKIP_REASON, timeout: 60000,
+  }, async t => {
+    const browser = engine === 'Chromium' ? chrom : ff;
+    const touch = { hasTouch: true, isMobile: engine === 'Chromium' };
+    const host = await browser.newPage({ ...touch, viewport: { width: 320, height: 568 } });
+    const guest = await browser.newPage({ ...touch, viewport: { width: 844, height: 390 } });
+    t.after(() => Promise.all([host.close(), guest.close()]));
+    const name = 'Jamie Alexandra Montague-Wellington';
+    const title = 'Screening with discussion and questions from the audience — Saturday';
+    await host.goto(server.origin);
+    await host.tap('#file-start');
+    await host.waitForSelector('#file-dialog[open]');
+    await host.fill('#guest-name', 'Jamie Alexandra Montague-Wells');
+    await addFileInDialog(host, fixtures.small, title, { share: false });
+    await host.waitForSelector('#copy-invite');
+    await guest.goto(host.url());
+    await guest.fill('#invite-guest-name', name);
+    await guest.setInputFiles('#invite-copy-input', { name: 'Broken.mp4', mimeType: 'video/mp4', buffer: Buffer.from('invalid') });
+    await guest.tap('#invite-join-primary');
+    await guest.waitForSelector('#invite-copy-error');
+    assert.ok(await guest.isHidden('#lobby-error'));
+    assert.ok(await guest.isDisabled('#invite-join-primary'));
+    assert.equal(await guest.evaluate(() => document.activeElement.id), 'invite-copy-summary');
+    await guest.setInputFiles('#invite-copy-input', fixtures.small);
+    assert.ok(await guest.isHidden('#invite-copy-error'));
+    assert.ok(await guest.isEnabled('#invite-join-primary'));
+    assert.equal(await guest.inputValue('#invite-guest-name'), name);
+    await guest.waitForSelector('#invite-copy-summary');
+    await guest.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    assert.ok(await guest.evaluate(() => scrollY > 0));
+    await guest.tap('#invite-join-primary');
+    await guest.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
+    await guest.waitForSelector('#join-playback');
+    assert.ok(await guest.locator('#stage').evaluate(stage => {
+      const { top, bottom } = stage.getBoundingClientRect();
+      return top >= 0 && bottom <= innerHeight;
+    }), 'Room entry reveals the full stage');
+    const viewer = host.locator('.room-person').filter({ hasText: name });
+    await viewer.locator('.wn-ready-dot.is-ready').waitFor();
+    assert.ok(await viewer.locator('.wn-ready-label').isVisible());
+    assert.ok(await viewer.evaluate(row => {
+      const text = document.createRange();
+      text.selectNodeContents(row.querySelector('.room-roster-name'));
+      const status = row.querySelector('.wn-ready-label').getBoundingClientRect();
+      const menu = row.querySelector('.wn-viewer-menu-btn').getBoundingClientRect();
+      return [...text.getClientRects()].every(r => r.right <= menu.left && r.bottom <= status.top);
+    }), 'The whole name is readable beside the action and above the status');
+    await viewer.locator('.wn-viewer-menu-btn').tap();
+    const kick = host.getByRole('menuitem', { name: 'Kick ' + name, exact: true });
+    await kick.waitFor();
+    assert.ok(await kick.locator('.watch-control-label').evaluate(label =>
+      label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight));
+    await host.keyboard.press('Escape');
+    await host.tap('#section-tab-queue');
+    await host.tap('.queue-now-playing .queue-title-info');
+    assert.equal(await host.innerText('.queue-title-panel:popover-open'), title);
+    await host.keyboard.press('Escape');
+    // A later snapshot must respect the viewer's own scroll.
+    const y = await guest.evaluate(() => { scrollTo(0, 92); return scrollY; });
+    assert.ok(y > 0);
+    await host.tap('#queue-upload-open');
+    await host.waitForSelector('#file-dialog[open]');
+    await addFileInDialog(host, fixtures.small, 'Second', { share: false });
+    await guest.waitForSelector('.queue-entry', { state: 'attached' });
+    assert.equal(await guest.evaluate(() => scrollY), y);
+  });
+
+  test(engine + ' keeps shared invite controls inside the panel and identifies the cached source', {
+    skip: SKIP_REASON, timeout: 75000,
+  }, async t => {
+    const browser = engine === 'Chromium' ? chrom : ff;
+    const host = await browser.newPage();
+    const guest = await browser.newPage({ viewport: { width: 320, height: 568 } });
+    t.after(() => Promise.all([host.close(), guest.close()]));
+    await host.goto(server.origin);
+    await host.click('#file-start');
+    await host.waitForSelector('#file-dialog[open]');
+    await addFileInDialog(host, fixtures.small, 'An evening with Buster Keaton — The High Sign');
+    await host.waitForURL(/\/r\//);
+    await host.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
+    await guest.goto(host.url());
+    const name = 'Jamie Alexandra Montague-Wellington';
+    await guest.fill('#invite-guest-name', name);
+    await guest.waitForSelector('#invite-contribute-row');
+    assert.ok(await guest.locator('#invite-join-panel').evaluate(panel => {
+      const bounds = panel.getBoundingClientRect();
+      return [...panel.querySelectorAll('button, input, .wn-share-toggle-box')].filter(el => el.offsetWidth)
+        .every(el => {
+          const r = el.getBoundingClientRect();
+          return r.left >= bounds.left - 1 && r.right <= bounds.right + 1;
+        });
+    }), 'Name, Shuffle, consent and Join stay inside the invite');
+    await guest.setViewportSize({ width: 1280, height: 800 });
+    assert.equal(await guest.inputValue('#invite-guest-name'), name);
+    await guest.click('#invite-join-primary');
+    await guest.waitForFunction(
+      () => document.querySelector('.queue-now-playing .direct-status')?.textContent.includes('Available locally'),
+      null, { timeout: 35000 },
+    );
+    for (const [page, source] of [[host, 'Local file'], [guest, 'Cached copy']]) {
+      await page.locator('#stage').hover();
+      await page.click('#tracks-open');
+      await page.locator('#settings-playback-source .settings-value').filter({ hasText: source }).waitFor();
+      await page.click('#settings-playback-source');
+      await page.waitForSelector('#tracks-dialog[open]');
+      assert.equal(await page.inputValue('#quality'), 'direct');
+      assert.ok(await page.isDisabled('#quality'));
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'local-file-choose');
+      assert.ok((await page.innerText('#local-file-status')).startsWith(source));
+      await page.click('[data-player-section="media"]');
+      assert.ok((await page.innerText('#delivery-information')).startsWith(source));
+    }
+    // Replacing a shared reader while settings remain open also updates Media information.
+    await guest.click('[data-player-section="playback"]');
+    await guest.setInputFiles('#local-file-input', fixtures.small);
+    await guest.click('[data-player-section="media"]');
+    await guest.locator('#delivery-information').filter({ hasText: 'Local file' }).waitFor();
+  });
+
   test(engine + ' fits mobile invites and enabled queue actions on one line at 320px', {
     skip: SKIP_REASON, timeout: 60000,
   }, async t => {
@@ -487,6 +690,9 @@ for (const engine of ['Chromium', 'Firefox']) {
     t.after(() => ctx.close());
     page.setDefaultTimeout(12000);
     // Simulate a cancelled share sheet and a phone without native sharing.
+    await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async url => { window.copiedInvite = url; } },
+    }));
     await page.addInitScript(native => Object.defineProperty(navigator, 'share', {
       value: native ? async data => {
         window.sharedInvite = data.url;
@@ -516,6 +722,16 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.click('#room-menu-btn');
     await page.locator('.wn-menu:popover-open').getByText('Link & QR code…').click();
     await page.waitForSelector('#room-share-dialog[open]');
+    const image = page.locator('#room-share-qr img');
+    await image.waitFor();
+    await image.evaluate(el => el.decode());
+    await page.click('#room-share-copy');
+    const copied = await page.evaluate(() => window.copiedInvite);
+    assert.equal(copied, page.url());
+    const code = qrcode(0, 'M');
+    code.addData(copied, 'Byte');
+    code.make();
+    assert.equal(await image.getAttribute('src'), code.createDataURL(6), 'Displayed invite encodes the copied link');
     await page.click('#room-share-dismiss');
     assert.equal(await page.innerText('#upload-settings'), 'Transfers');
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -558,6 +774,16 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await playNext.count(), 1);
     const titles = page.locator('#queue-upcoming-list .queue-entry-title');
     const original = await titles.allTextContents();
+    for (const title of [page.locator('.queue-now-playing-title'), titles.first()]) {
+      const label = await title.getAttribute('aria-label');
+      assert.equal(await title.getAttribute('title'), label);
+      assert.ok(label.includes(await title.innerText()));
+      await title.press('Enter');
+      await page.waitForSelector('#file-dialog[open]');
+      assert.ok(label.startsWith(await page.innerText('#file-label')), 'The accessible action matches the copy picker');
+      assert.equal(await page.innerText('#file-heading'), await title.innerText());
+      await page.click('#file-cancel');
+    }
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await sameRow('#queue-up-next:visible, #queue-upload-open:visible', 2);
     await page.locator('#queue-up-next').press('Enter');
@@ -624,12 +850,15 @@ for (const engine of ['Chromium', 'Firefox']) {
     });
     await page.goto(server.origin);
     assert.ok(await page.isHidden('#last-room'));
+    const lobbyStable = await watchBounds(page, '#file-start', '#join-input');
     await page.evaluate(() => {
       const dataTransfer = new DataTransfer();
       dataTransfer.items.add(new File(['text'], 'notes.txt', { type: 'text/plain' }));
       document.body.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
     });
-    assert.match(await page.innerText('#lobby-error'), /video file/);
+    await page.waitForSelector('#file-start-error');
+    assert.ok(await page.isHidden('#lobby-error'));
+    await lobbyStable();
     assert.ok(await page.isHidden('#file-dialog'));
     await page.setInputFiles('#movie-file', fixtures.small);
     const name = await page.evaluate(() => {
@@ -649,6 +878,30 @@ for (const engine of ['Chromium', 'Firefox']) {
     assert.equal(await page.inputValue('#movie-title'), name.replace(/\.[^.]+$/, ''));
     assert.equal(creations, 0);
     await page.fill('#movie-title', 'Private screening');
+    await page.setInputFiles('#movie-file', { name: 'Broken.mp4', mimeType: 'video/mp4', buffer: Buffer.from('invalid') });
+    const pickerStable = await watchBounds(page, '#file-selected-summary', '#file-submit');
+    await page.click('#file-submit');
+    await page.waitForSelector('#file-error');
+    await pickerStable();
+    assert.equal(creations, 0);
+    assert.ok(await page.isDisabled('#file-submit'));
+    await page.setInputFiles('#movie-file', fixtures.small);
+    assert.ok(await page.isEnabled('#file-submit'));
+    assert.ok(await page.isHidden('#file-error'));
+    // A readable file can still use a codec this browser cannot play.
+    await page.evaluate(() => {
+      const original = VideoDecoder.isConfigSupported;
+      VideoDecoder.isConfigSupported = async () => {
+        VideoDecoder.isConfigSupported = original;
+        return { supported: false };
+      };
+    });
+    await page.click('#file-submit');
+    await page.waitForSelector('#file-error');
+    assert.match(await page.innerText('#file-error'), /format/i);
+    assert.ok(await page.isDisabled('#file-submit'));
+    assert.equal(creations, 0);
+    await pickerStable();
     await page.uncheck('#file-share-toggle');
     const guest = await page.inputValue('#guest-name');
     // Drop outside the form, on the modal backdrop. Reject a batch without
@@ -668,6 +921,7 @@ for (const engine of ['Chromium', 'Firefox']) {
       drop();
     });
     assert.ok(await page.isHidden('#file-error'));
+    assert.ok(await page.isEnabled('#file-submit'));
     assert.equal(await page.innerText('#file-selected-name'), 'Replacement.mp4');
     assert.equal(await page.inputValue('#movie-title'), 'Private screening');
     assert.equal(await page.inputValue('#guest-name'), guest);
@@ -784,11 +1038,19 @@ for (const engine of ['Chromium', 'Firefox']) {
     await Promise.all([page.goto(server.origin), other.goto(server.origin)]);
     const save = ms => other.evaluate(ms => localStorage.setItem('watchnight.lastRoom',
       JSON.stringify({ code: 'abcdef', expiresAt: Date.now() + ms })), ms);
+    await page.fill('#join-input', 'fri');
+    const joinStable = await watchBounds(page, '#join-input', '#join-form [type=submit]');
     await save(60000);
     await page.locator('#last-room-detail').filter({ hasText: '1 person in the room' }).waitFor();
+    await joinStable();
+    assert.equal(await page.inputValue('#join-input:focus'), 'fri');
+    await page.press('#join-input', 'Enter');
+    await page.waitForSelector('#join-error');
+    await joinStable();
     assert.equal(await page.innerText('#last-room-title'), 'Your last room');
     await page.locator('#forget-room').press('Enter');
     assert.ok(await page.isHidden('#last-room'));
+    await joinStable();
     assert.equal(await page.locator('#join-form button:focus').count(), 1);
     assert.equal(await other.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);
     await save(1200);
@@ -975,6 +1237,36 @@ test('Own-copy invite preserves the name, checks the selected video and leaves u
   await guest.waitForSelector('.wn-ready-dot.is-ready');
   assert.ok(await host.isHidden('#copy-invite'));
   assert.ok(await guest.isHidden('#join-playback'));
+  const hostRule = guest.locator('#viewers').filter({ hasText: 'Host controls playback' });
+  await hostRule.waitFor();
+  // The player and section tabs must stay put when control changes mid-session.
+  const layout = () => guest.evaluate(() =>
+    ['stage', 'viewers', 'section-tabs', 'options-panel'].map(id => {
+      const { top, height } = document.getElementById(id).getBoundingClientRect();
+      return [top, height];
+    })
+  );
+  const restrictedLayout = await layout();
+  const toggleControl = async () => {
+    await host.click('#room-menu-btn');
+    await host.locator('.room-tools-menu:popover-open input').click();
+    await host.keyboard.press('Escape');
+  };
+  await toggleControl();
+  await hostRule.waitFor({ state: 'hidden' });
+  assert.deepEqual(await layout(), restrictedLayout);
+  await toggleControl();
+  await hostRule.waitFor();
+  assert.deepEqual(await layout(), restrictedLayout);
+  await guest.focus('#stage');
+  for (const key of ['j', 'k', 'l', 'Space']) {
+    await guest.keyboard.press(key);
+    assert.ok(await guest.isHidden('#seek-feedback'));
+  }
+  await guest.keyboard.press('?');
+  assert.doesNotMatch(await guest.innerText('.shortcut-help'), /Play or pause|Back or forward/);
+  await guest.keyboard.press('Escape');
+  assert.ok(await guest.isHidden('#room-status'));
   assert.match(await host.innerText('#room-participants'), /Sam/);
   assert.match(await host.innerText('#viewers'), /2 of 2/);
   await host.click('#join-playback');
@@ -1516,7 +1808,7 @@ test('a playing guest reports Ready again after the room socket reconnects', {
   skip: SKIP_REASON, timeout: 60_000,
 }, async t => {
   const host = await openContext(ff);
-  const guest = await openContext(chrom);
+  const guest = await openContext(chrom, { viewport: { width: 390, height: 844 } });
   t.after(() => Promise.all([host.ctx.close(), guest.ctx.close()]));
   await guest.page.addInitScript(() => {
     window.roomConnections = [];
@@ -1543,9 +1835,17 @@ test('a playing guest reports Ready again after the room socket reconnects', {
   await bothReady();
   await host.page.click('#player-play');
   await waitTime(guest.page, 3);
+  const roomStable = await watchBounds(guest.page, '#account', '#stage', '#section-tabs');
   await guest.page.evaluate(() => window.roomConnections[0].close(4000, 'Reconnect'));
+  await guest.page.waitForSelector('#room-reconnect', { timeout: 3000 });
+  await roomStable();
+  assert.ok(await guest.page.locator('#room-reconnect').evaluate(button => {
+    const r = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }));
   // Observe the new connection's first snapshot before checking the roster.
   await guest.page.waitForFunction(() => window.rejoined, null, { timeout: 8000 });
+  await roomStable();
   await waitTime(guest.page, 6);
   await bothReady();
   await waitTime(host.page, 7);
@@ -1646,6 +1946,15 @@ test(
     await fGuest.page.waitForSelector('#direct-watch:not([hidden])');
     await fGuest.page.waitForTimeout(400);
     assert.equal(await fGuest.page.isVisible('#direct-watch'), true);
+    await fGuest.page.setViewportSize({ width: 320, height: 568 });
+    for (const id of ['empty-disclosure', 'empty-contribute-row']) {
+      const box = await fGuest.page.locator('#' + id).boundingBox();
+      const stage = await fGuest.page.locator('#stage').boundingBox();
+      const watch = await fGuest.page.locator('#direct-watch').boundingBox();
+      assert.ok(box.y >= stage.y && box.y + box.height <= watch.y);
+      assert.ok(watch.y + watch.height <= stage.y + stage.height);
+    }
+    await fGuest.page.setViewportSize({ width: 1280, height: 800 });
 
     // Click Watch from ChrisHost -> Chromium <-> Firefox connects and plays cleanly!
     await fGuest.page.click('#direct-watch');
@@ -1706,18 +2015,26 @@ for (const engine of ['Chromium', 'Firefox']) {
         Object.defineProperty(window, key, { value: undefined });
         localStorage.setItem('watchnight.helpShare', 'true');
       }, missing);
+      await page.goto(server.origin);
+      await page.waitForSelector('#plex-signin-btn');
+      if (page === guest) {
+        assert.ok(await page.isHidden('#file-start'));
+        assert.ok(await page.isVisible('#join-input'));
+        assert.match(await page.innerText('#lobby-pitch'), /Plex/);
+      }
       await page.goto(host.url());
       await page.waitForSelector('#invite-join-panel');
       assert.ok(await page.isHidden('#invite-contribute-row'));
       assert.ok(await page.isVisible('#invite-disclosure'));
-      assert.match(await page.innerText('#invite-disclosure'), page === guest ? /WebCodecs/ : /WebRTC/);
+      assert.equal(await page.isVisible('#invite-join-without'), page === local);
       if (page === local) {
         const picker = local.waitForEvent('filechooser');
         await local.click('#invite-join-primary');
         await (await picker).setFiles([]);
       } else await page.click('#invite-join-primary');
     }
-    await guest.waitForSelector('#empty-hint:has-text("WebCodecs")');
+    await guest.waitForSelector('#stage.direct-unsupported #empty-hint');
+    assert.equal(await guest.locator('button.queue-now-playing-title').count(), 0);
     assert.ok(await guest.isHidden('#file-dialog'));
     for (const id of ['file-copy', 'direct-watch', 'upload-settings', 'queue-upload-open']) {
       assert.ok(await guest.isHidden('#' + id), id);

@@ -186,7 +186,7 @@ export async function plexJson(server, path, signal) {
     referrerPolicy: 'no-referrer',
     signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
   });
-  if (!res.ok) throw new Error(`Plex ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`Plex ${res.status}`), { status: res.status });
   return res.json();
 }
 
@@ -322,9 +322,11 @@ export function directPartUrl(server, partKey) {
   return `${server.conn.uri}${partKey}?download=1&X-Plex-Token=${encodeURIComponent(server.accessToken)}`;
 }
 
-export async function resolveMediaForViewer(servers, descriptor, signal) {
+export async function resolveMediaForViewer(servers, descriptor, signal, onUnavailable) {
   if (!descriptor || !servers.length) return null;
   const origin = servers.find(s => s.machineId === descriptor.originMachineId);
+  let denied = false;
+  let lookupFailed = false;
   const pack = (server, meta) => {
     const picked = pickMedia(meta);
     if (!picked) return null;
@@ -337,10 +339,13 @@ export async function resolveMediaForViewer(servers, descriptor, signal) {
       const meta = await getMetadata(origin, descriptor.ratingKey, signal);
       const resolved = pack(origin, meta);
       if (resolved) return resolved;
-    } catch {}
+    } catch (err) {
+      // Only an explicit refusal for this title supports an access message.
+      denied = err.status === 403;
+      lookupFailed = err.status !== 404;
+    }
   }
   const others = servers.filter(s => s !== origin);
-  if (!others.length) return null;
   const findOnServer = async (server, guid) => {
     try {
       const data = await plexJson(server, `/library/all?guid=${encodeURIComponent(guid)}`, signal);
@@ -351,7 +356,8 @@ export async function resolveMediaForViewer(servers, descriptor, signal) {
       if (!match) return null;
       const full = await getMetadata(server, match.ratingKey, signal);
       return pack(server, full || match);
-    } catch {
+    } catch (err) {
+      if (err.status !== 404) lookupFailed = true;
       return null;
     }
   };
@@ -363,6 +369,9 @@ export async function resolveMediaForViewer(servers, descriptor, signal) {
     const match = (await Promise.all(others.map(s => findOnServer(s, guid)))).find(Boolean);
     if (match) return match;
   }
+  onUnavailable?.(denied ? 'The original Plex server denied access to this title.'
+    : lookupFailed ? 'Could not check this title on Plex.'
+    : 'No matching video found on your available Plex servers.');
   return null;
 }
 

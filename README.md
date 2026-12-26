@@ -21,6 +21,12 @@ Select **up next** in the Queue header to jump to the next video without playing
 
 ## Changing playback during a watch
 
+The playback source shows **Local file** for your own copy, **Direct from viewer** while receiving a shared file, and **Cached copy** when your browser holds the entire verified file. All three play at Original quality.
+
+When only the host can control playback, “Host controls playback” appears beside the ready or viewer count in the player. **?** hides shared playback shortcuts. You can still join playback locally, adjust volume and change captions.
+
+If Plex cannot play the room’s title, you stay in the room as a spectator. **Retry Plex** checks your servers and looks for the title again. While the player is unavailable, use **Pause room** or **Play room** to change playback for everyone if the host allows it.
+
 When you change Plex quality or a transcoded audio track, your current stream continues while the new one loads and catches up to the room. The player shows progress and any failure in fullscreen and in settings. You can retry the same option. Your friend keeps their own playback settings. Preparing a change can briefly require two streams from your Plex server. WatchNight retries temporary failures when releasing the old stream.
 
 When you seek together, the room waits for both players to be ready and allows time for the start command to reach everyone. If someone is still loading after 10 seconds, follow the prompt in the player.

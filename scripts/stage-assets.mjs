@@ -190,11 +190,15 @@ export function stageAssets() {
     .find(existsSync);
   if (!hlsSrc) throw new Error('Missing hls.js distribution bundle in node_modules/hls.js/dist');
   copy(hlsSrc, join(out, 'vendor', 'hls.mjs'));
+  const qr = JSON.parse(readFileSync(join(root, 'node_modules/qrcode-generator/package.json'), 'utf8'));
+  if (!qr.version || qr.license !== 'MIT') throw new Error('Unexpected qrcode-generator package metadata');
+  copy(join(root, 'node_modules/qrcode-generator/dist/qrcode.mjs'), join(out, 'vendor/qrcode.mjs'));
 
   const noticesPath = join(out, 'vendor', 'THIRD_PARTY_NOTICES.txt');
   const notices = readFileSync(noticesPath, 'utf8');
   const updatedNotices = notices.replace(/^hls\.js [^\r\n]+ \(Apache-2\.0\)$/m, `hls.js ${hlsPkg.version} (Apache-2.0)`);
-  writeFileSync(noticesPath, updatedNotices);
+  const qrLicense = readFileSync(join(out, 'vendor/licenses/qrcode-generator-MIT.txt'), 'utf8');
+  writeFileSync(noticesPath, updatedNotices + `\n\nqrcode-generator ${qr.version} (MIT)\n\n${qrLicense}\n`);
 
   verifyStagedAssets(out, hlsPkg.version);
   console.log(`Staged and verified Watch Night assets to dist/public (hls.js ${hlsPkg.version})`);

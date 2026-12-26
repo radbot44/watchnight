@@ -5,5 +5,5 @@ export const SUPPORTS_WEBCODECS =
   typeof OffscreenCanvas === 'function';
 export const SUPPORTS_DIRECT = SUPPORTS_WEBCODECS && typeof RTCPeerConnection === 'function';
 
-export const FILE_PLAYBACK_HINT = 'To play files, use a browser with WebCodecs and OffscreenCanvas.';
-export const DIRECT_PLAYBACK_HINT = 'Direct sharing requires WebRTC. You can still use your own copy.';
+export const FILE_PLAYBACK_HINT = 'To watch this file, open the invite in an up-to-date Chrome or Firefox browser.';
+export const DIRECT_PLAYBACK_HINT = 'This browser can’t receive shared videos. Choose your own copy or join without watching.';

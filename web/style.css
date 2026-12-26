@@ -42,7 +42,8 @@
   [data-invite='pending'] .wn-source,
   [data-invite='file'] .wn-source,
   .wn-signed-in-lobby :is(.wn-join-label, .wn-lobby-uburoom),
-  #stage:has(#file-copy:not([hidden])) :is(#title, #viewers, #ready-status) {
+  #stage:has(#file-copy:not([hidden])) :is(#title, #viewers, #ready-status),
+  #stage:has(#plex-retry:not([hidden])) :is(.player-chrome, #ready-status) {
     display: none;
   }
   .guest-name-row {
@@ -53,6 +54,15 @@
   .guest-name-row input {
     flex: 1;
     min-width: 0;
+  }
+  .room-share-qr img {
+    margin-inline: auto;
+  }
+  /* A text input's intrinsic width must not size the name row or the outer invite grid. */
+  .wn-invite-join,
+  .wn-invite-name-field,
+  .wn-invite-meta {
+    grid-template-columns: minmax(0, 1fr);
   }
   .wn-invite-join {
     display: grid;
@@ -77,6 +87,7 @@
     overflow-wrap: anywhere;
   }
   .wn-invite-file-sub {
+    overflow-wrap: anywhere;
     margin: 0;
     font-size: var(--font-size-12);
     color: var(--muted);
@@ -111,6 +122,55 @@
     font-size: 13px;
     text-align: left;
     line-height: 1.4;
+  }
+  /* The error borrows the hint's line so that Change and Join stay put. */
+  .wn-copy-notice,
+  .wn-file-summary-details,
+  #file-start .wn-source-info {
+    display: grid;
+    min-width: 0;
+  }
+  .wn-copy-notice > * {
+    grid-area: 1 / 1;
+  }
+  .wn-file-summary-details {
+    text-align: left;
+    gap: var(--space-2);
+  }
+  .wn-file-summary-details > :is(.wn-file-summary-size, .wn-file-error) {
+    grid-area: 2 / 1;
+    font-size: var(--font-size-12);
+    line-height: 1.4;
+  }
+  .wn-copy-notice:has(#invite-copy-error:not([hidden])) #invite-disclosure,
+  .wn-file-summary-details:has(#file-error:not([hidden])) #file-selected-size,
+  #file-start:has(#file-start-error:not([hidden])) small,
+  html[data-signed-in='true'] #file-start:has(#file-start-error:not([hidden])) #file-start-label {
+    visibility: hidden;
+  }
+  #file-start .wn-source-info :is(small, .wn-file-error) {
+    grid-area: 2 / 1;
+  }
+  html[data-signed-in='true'] #file-start-error {
+    grid-area: 1 / 1;
+  }
+  #file-start .wn-file-error,
+  #file-form .wn-file-error,
+  #invite-copy-error,
+  #file-form #file-form-error {
+    color: var(--error);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+    margin: 0;
+  }
+  #file-form .wn-file-error {
+    font-size: var(--font-size-12);
+    line-height: 1.4;
+  }
+  .wn-file-summary:has(#file-error:not([hidden])),
+  #invite-copy-summary[aria-describedby] {
+    border-color: var(--error);
   }
   .wn-invite-secondary-row {
     display: flex;
@@ -243,12 +303,25 @@
     flex: none;
   }
   .wn-empty-disclosure {
-    margin: var(--space-10) auto 0;
+    margin: var(--space-10) auto;
     max-width: 38ch;
     text-align: center;
     line-height: 1.4;
   }
   .wn-empty-disclosure[hidden] {
+    display: none;
+  }
+  #direct-watch, #empty-hint {
+    overflow-wrap: anywhere;
+  }
+  #library-unavailable {
+    text-align: center;
+    margin: var(--space-8) auto;
+  }
+  #library-unavailable #library-error {
+    margin-bottom: var(--space-8);
+  }
+  #library-panel:has(#library-unavailable:not([hidden])) :is(.library-navigation-history, #library-content, #library-header-right) {
     display: none;
   }
   #file-form h2, #empty-title, .wn-lobby-pitch {
@@ -284,8 +357,18 @@
     font-size: var(--font-size-20);
   }
   #file-share-hint {
+    display: grid;
     font-size: 13px;
     line-height: 1.45;
+  }
+  /* Both alternatives size the same grid cell. Only the current consent
+     explanation is visible and part of the switch's accessible description. */
+  #file-share-hint span {
+    grid-area: 1 / 1;
+  }
+  #file-share-row:has(:checked) #file-share-hint span:last-child,
+  #file-share-row:not(:has(:checked)) #file-share-hint span:first-child {
+    visibility: hidden;
   }
   html:not([data-signed-in='true']) #create-room-btn {
     display: none;
@@ -429,16 +512,45 @@
     flex-shrink: 0;
   }
 
-  .wn-room-status {
-    font-size: var(--font-size-12);
-    color: var(--muted);
-    background: var(--elevated);
-    padding: var(--space-4) var(--space-10);
-    border-radius: var(--radius-pill);
-    overflow-wrap: anywhere;
+  /* Use the stage's title area even in fullscreen. A connection change must
+     never resize the account header, video or transport. */
+  #room-notice {
+    display: none;
+    box-sizing: border-box;
   }
-  body[data-layout='phone'] #account .account-actions:has(.wn-room-status:not([hidden])) {
-    flex-wrap: wrap;
+  #room-notice:has(#room-status:not([hidden])) {
+    position: absolute;
+    z-index: var(--z-local-3);
+    top: var(--space-4);
+    inset-inline: 0;
+    margin-inline: auto;
+    display: flex;
+    align-items: center;
+    width: fit-content;
+    max-width: calc(100% - var(--space-16));
+    padding: var(--space-4) var(--space-6) var(--space-4) var(--space-12);
+    gap: var(--space-10);
+    border-radius: var(--radius-12);
+    background: var(--chrome-card);
+    color: var(--chrome-text);
+    box-shadow: 0 2px 10px var(--black-a60);
+    font-size: var(--font-size-14);
+  }
+  #room-status {
+    overflow-wrap: anywhere;
+    overflow: auto;
+    max-height: clamp(2lh, 8vw, 4lh);
+  }
+  #room-notice button {
+    flex: none;
+    color: var(--chrome-text);
+    background: var(--chrome-elevated);
+  }
+  #room-notice:has(#room-dismiss[hidden]):has(#room-reconnect[hidden]) {
+    padding: var(--space-8) var(--space-12);
+  }
+  #stage:has(#room-status:not([hidden])) .title-bar {
+    visibility: hidden;
   }
 
   #switch-status {
@@ -451,11 +563,28 @@
   .stage:has(#tracks-dialog[open]) #switch-status {
     display: none;
   }
+  /* Keep the status visible while the settings body scrolls. On phones the
+     message temporarily occupies the title area, leaving Close available. */
+  #tracks-dialog > header {
+    position: relative;
+  }
   #tracks-dialog #settings-switch-status {
-    padding: var(--space-8) var(--space-12);
-    border-radius: var(--radius-10);
-    background: var(--elevated);
+    position: absolute;
+    inset: 0 calc(var(--watch-control-height) + var(--space-12)) 0 0;
+    margin: 0;
+    align-content: center;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    background: var(--card);
     color: var(--text);
+    font-size: var(--font-size-14);
+    line-height: 1.3;
+  }
+  @media (min-width: 660px) {
+    #tracks-dialog #settings-switch-status {
+      inset-inline-start: 15rem;
+      text-align: right;
+    }
   }
 
   .wn-stage-lobby {
@@ -470,6 +599,7 @@
     display: none;
   }
   .wn-lobby-inner {
+    min-width: 0;
     width: 100%;
     max-width: 480px;
     display: flex;
@@ -508,6 +638,7 @@
     flex: 0 0 auto;
   }
   .wn-join-row {
+    position: relative;
     flex: 1 1 220px;
     min-width: 0;
     display: grid;
@@ -527,9 +658,20 @@
   #join-input:placeholder-shown + #join-clear { display: none; }
   #join-input[aria-invalid] { border-color: var(--error); }
   #join-error {
-    grid-column: 1 / -1;
+    position: absolute;
+    inset-inline: 0;
+    bottom: calc(100% + var(--space-6));
+    background: var(--card);
+    padding-block: var(--space-3);
     text-align: left;
     font-size: 13px;
+  }
+  /* The remembered room can appear or expire from another tab. Reserve
+     its row so the desktop card never re-centers around a changing height. */
+  #stage-lobby:not([data-invite]) .wn-lobby-actions:has(#last-room[hidden])::after {
+    content: '';
+    width: 100%;
+    height: 48px;
   }
   #stage-lobby:not([data-invite]) #last-room:not([hidden]) {
     display: flex;
@@ -562,7 +704,7 @@
   #last-room-title, #last-room-detail {
     display: -webkit-box;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 1;
     overflow: hidden;
   }
   #last-room-title {
@@ -680,7 +822,7 @@
     justify-content: center;
     width: 100%;
     padding: var(--space-18) var(--wn-lobby-inline-padding, var(--space-24));
-    margin-top: 26px;
+    margin-top: var(--space-12);
     border-radius: 0 0 var(--radius-16) var(--radius-16);
     border-top: 1px solid color-mix(in srgb, var(--orange) 20%, var(--border));
     background: linear-gradient(105deg, color-mix(in srgb, var(--orange) 9%, var(--card)),
@@ -747,6 +889,11 @@
     max-height: none;
     padding: var(--space-50) var(--space-14) var(--space-60);
   }
+  /* A decision about a source needs its full height before video is available. */
+  body.idle-player:not(.outside-room) #stage:not(:fullscreen):has(:is(#file-copy, #plex-retry):not([hidden])) .empty-stage {
+    max-height: none;
+    padding: var(--space-16) var(--space-8);
+  }
 
   /* Leave room for the account row after rotating a phone. The video fits inside the stage. */
   @media (orientation: landscape) and (max-height: 500px) {
@@ -775,24 +922,51 @@
     min-height: 36px;
   }
   #room-participants.room-roster {
-    --role-column: 28px;
-    --ready-width: 18px;
-    --room-row-height: 38px;
+    --role-column: 24px;
+    --room-row-height: 48px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-flow: row;
     height: auto;
     max-height: calc(8 * var(--room-row-height));
   }
+  @container (min-width: 600px) {
+    #room-participants.wn-compact-roster {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
   #room-participants.room-roster.has-sync .wn-room-person {
-    grid-template-columns: var(--role-column) minmax(0, 1fr) var(--ready-width);
+    grid-template-columns: var(--role-column) minmax(0, 1fr);
+    height: auto;
     gap: var(--space-6);
-    padding: var(--space-2) var(--space-4);
+    padding: var(--space-4);
     border-radius: var(--radius-8);
   }
   #room-participants.room-roster.has-sync.can-kick .wn-room-person {
-    grid-template-columns: var(--role-column) minmax(0, 1fr) var(--ready-width) 32px;
+    grid-template-columns: var(--role-column) minmax(0, 1fr) 32px;
+  }
+  #room-participants .room-roster-name-cell {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 var(--space-6);
+    align-self: center;
+    margin-top: 0;
+  }
+  .wn-viewer-name {
+    grid-column: 1 / -1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  #room-participants .wn-viewer-name,
+  #room-participants .room-roster-name {
+    white-space: normal;
+  }
+  .wn-viewer-name .room-roster-you {
+    margin-inline-start: var(--space-6);
   }
   #room-participants.room-roster.has-sync .room-roster-sync-quality {
-    grid-column: 3;
-    width: var(--ready-width);
+    grid-column: 1;
+    width: auto;
     height: 18px;
     cursor: default;
     display: flex;
@@ -801,16 +975,25 @@
     gap: var(--space-8);
     font-size: var(--font-size-12);
   }
-  .wn-ready-label { display: none; }
-  @container (min-width: 345px) {
-    body:not([data-layout='phone']) #room-participants.room-roster:not(.wn-compact-roster) {
-      --ready-width: 96px;
-      .room-roster-sync-quality { justify-content: flex-start; }
-      .wn-ready-label { display: inline; }
+  #room-participants .direct-rates {
+    position: static;
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-4);
+    font-size: var(--font-size-12);
+  }
+  @container direct-name (max-width: 225px) {
+    #room-participants .direct-rates {
+      gap: var(--space-2);
+      font-size: 10px;
+    }
+    #room-participants .direct-rates svg {
+      width: 12px;
+      height: 12px;
     }
   }
   #room-participants.room-roster.has-sync .room-roster-action {
-    grid-column: 4;
+    grid-column: 3;
   }
   .wn-invite-btn {
     gap: var(--space-5);
@@ -886,13 +1069,19 @@
   }
   .wn-menu .room-tools-item.is-danger {
     color: var(--error);
+    height: auto;
+  }
+  .wn-menu .room-tools-item.is-danger .watch-control-label {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding-block: var(--space-8);
   }
   .wn-invite-contribute-box {
     margin: 0;
   }
   .wn-empty-contribute {
     width: min(100%, 340px);
-    margin: var(--space-6) auto 0;
+    margin: var(--space-6) auto var(--space-12);
     padding: var(--space-8) var(--space-12);
     border-radius: var(--radius-10);
     background: color-mix(in srgb, var(--elevated) 75%, transparent);
@@ -1081,6 +1270,13 @@
   }
   .wn-signed-in-lobby .wn-join-row {
     flex: none;
+    /* There is no invite heading to replace above the signed-in form. */
+    margin-bottom: var(--space-24);
+  }
+  .wn-signed-in-lobby #join-error {
+    top: calc(100% + var(--space-4));
+    bottom: auto;
+    padding: 0;
   }
   @media (min-width: 1101px) {
     html[data-signed-in='true'] body.outside-room:not([data-layout='phone']) .wn-signed-in-lobby {
@@ -1140,8 +1336,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  #stage:has(.wn-first-play) #viewers {
     color: var(--chrome-text);
     font-size: var(--font-size-14);
   }

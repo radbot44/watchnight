@@ -185,6 +185,7 @@ export function createRoomClient({
     return Promise.resolve();
   }
 
+  const mediaReady = () => Boolean(state?.media && mediaLoadedVersion === state.mediaVersion && !playbackError);
   const sync = createSync({
     player: playerAdapter,
     clock,
@@ -200,7 +201,7 @@ export function createRoomClient({
       readyVersion,
       syncCorrectionMode: getSyncCorrectionMode?.() || 'speed',
     }),
-    mediaReady: () => Boolean(state?.media && mediaLoadedVersion === state.mediaVersion && !playbackError),
+    mediaReady,
     expected: expectedPosition,
     decodedFrames: () => surface.playbackQuality?.()?.totalVideoFrames || 0,
     streamKind: () => watchPlayer.getMode?.() || (surface.isUbuPlayer?.() ? 'ubuplayer' : 'default'),
@@ -458,6 +459,7 @@ export function createRoomClient({
 
   return {
     getState: () => state,
+    mediaReady,
     serverNow: () => {
       const t = clock.read();
       return t.valid ? t.serverTime : undefined;

@@ -195,10 +195,13 @@ export function showHome(signedIn = false) {
   $('invite-join-panel').hidden = true;
   $('lobby-heading').textContent = signedIn ? 'Watch Plex together' : 'Watch together';
   $('lobby-pitch').hidden = false;
-  $('lobby-pitch').textContent = signedIn
-    ? 'Play something from Media to start a room.'
-    : 'Start a room, send a link and watch in sync.';
+  $('lobby-pitch').textContent = !SUPPORTS_WEBCODECS
+    ? 'This browser can’t play video files. You can still watch with Plex or join a room.'
+    : signedIn
+      ? 'Play something from Media to start a room.'
+      : 'Start a room, send a link and watch in sync.';
   $('file-start').hidden = !SUPPORTS_WEBCODECS;
+  $('file-start-error').hidden = true;
   $('file-start-label').textContent = signedIn ? 'Watch a file together' : 'Watch a video file';
   $('plex-signin-label').textContent = 'Sign in with Plex';
 }

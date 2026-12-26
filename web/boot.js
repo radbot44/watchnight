@@ -45,7 +45,7 @@ function canStartFile() {
 }
 
 function canReplaceFile() {
-  return $('file-dialog').open && !$('file-fields').hidden && !$('file-submit').disabled;
+  return $('file-dialog').open && !$('file-fields').hidden && !$('file-selected-summary').disabled;
 }
 const resetDrop = bindFileDrop(window, {
   preventNavigation: true,
@@ -62,10 +62,15 @@ $('file-dialog')?.addEventListener('close', resetDrop);
 async function dropVideo(files) {
   if (!files.length) return;
   const replace = canReplaceFile();
-  const error = $(replace ? 'file-error' : 'lobby-error');
+  if (!SUPPORTS_WEBCODECS) return;
+  const error = $(replace ? 'file-error' : 'file-start-error');
   const file = files[0];
-  const message = SUPPORTS_WEBCODECS ? videoDropError(files, $('movie-file').accept) : FILE_PLAYBACK_HINT;
-  if (message) {
+  if (videoDropError(files, $('movie-file').accept)) {
+    const message = files.length > 1 ? 'Choose one video file.' : !file.size ? 'Empty file. Try another.' : 'Choose a video file.';
+    if (replace && $('file-selected-summary').hidden) {
+      $('file-label').textContent = message;
+      return;
+    }
     error.textContent = message;
     error.hidden = false;
     return;
@@ -81,7 +86,7 @@ async function dropVideo(files) {
     const app = await loadApp();
     if (canStartFile()) app.openFileDialog({ droppedFile: file });
   } catch {
-    error.textContent = 'Could not open that file. Try choosing it from your device.';
+    error.textContent = 'Couldn’t load. Try again.';
     error.hidden = false;
   }
 }
@@ -125,6 +130,9 @@ if (document.documentElement.dataset.signedIn) {
   const ownCopyHint = 'You’ll need your own copy of the same cut to watch. Your file stays on this device.';
 
   function renderFileChoices() {
+    $('invite-copy-error').hidden = true;
+    $('invite-copy-summary').removeAttribute('aria-describedby');
+    invitePrimary.disabled = false;
     const selected = copyInput.files[0];
     const shared = inviteFile.shared && SUPPORTS_DIRECT;
     $('invite-copy-summary').hidden = !selected;
@@ -167,9 +175,12 @@ if (document.documentElement.dataset.signedIn) {
     const error = $('lobby-error');
     error.hidden = true;
     invitePanel.inert = true;
+    let validating = false;
     try {
       const app = await loadApp();
+      validating = Boolean(file);
       const copy = file ? await app.checkCopy(file, inviteFile) : null;
+      validating = false;
       if ((file && !copy) || code !== parseRoomCode(location.pathname) || $('stage-lobby').hidden) return;
       const contribute = receive && inviteContributeToggle.checked;
       if (receive) rememberHelpShare(contribute);
@@ -177,16 +188,26 @@ if (document.documentElement.dataset.signedIn) {
       copyInput.value = '';
       $('invite-copy-name').textContent = '';
     } catch (err) {
-      error.textContent = err?.message || 'Could not join room.';
-      error.hidden = false;
+      if (validating && file === copyInput.files[0]) {
+        const notice = $('invite-copy-error');
+        notice.textContent = err.message + ' Choose another copy.';
+        notice.hidden = false;
+        $('invite-copy-summary').setAttribute('aria-describedby', notice.id);
+        invitePrimary.disabled = true;
+      } else {
+        error.textContent = err?.message || 'Could not join room.';
+        error.hidden = false;
+      }
     } finally {
       invitePanel.inert = false;
+      if (invitePrimary.disabled) $('invite-copy-summary').focus();
     }
   }
   if (invitePrimary) invitePrimary.onclick = () => joinFileRoom(true);
   if (inviteWithout) inviteWithout.onclick = () => joinFileRoom(false);
 
   if ($('file-start')) $('file-start').onclick = async () => {
+    $('file-start-error').hidden = true;
     try {
       const app = await loadApp();
       const code = $('stage-lobby').dataset.invite ? parseRoomCode(location.pathname) : '';

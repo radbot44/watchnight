@@ -87,8 +87,6 @@
           </a>
         </div>
         <div class="account-actions">
-          <span id="room-status" class="wn-room-status" hidden></span>
-          <button id="room-reconnect" class="quiet watch-control" type="button" hidden>Reconnect</button>
           <button
             id="about-btn"
             class="wn-header-icon"
@@ -190,7 +188,10 @@
                         <button id="invite-name-shuffle" class="quiet wn-shuffle-btn" type="button" aria-label="New random name"><!--icon:arrows-shuffle--><span>Shuffle</span></button>
                       </div>
                     </div>
-                    <p id="invite-disclosure" class="hint wn-invite-disclosure" hidden></p>
+                    <div class="wn-copy-notice">
+                      <p id="invite-disclosure" class="hint wn-invite-disclosure" hidden></p>
+                      <p id="invite-copy-error" class="wn-file-error" role="alert" hidden></p>
+                    </div>
                     <input id="invite-copy-input" type="file" accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*" hidden />
                     <button type="button" id="invite-copy-summary" class="wn-file-summary" hidden>
                       <span id="invite-copy-name" class="wn-file-summary-name"></span>
@@ -213,7 +214,11 @@
                     <button id="create-room-btn" hidden class="primary wn-create-btn" type="button">Start a room</button>
                     <button id="file-start" type="button" class="quiet wn-source">
                       <span class="wn-source-icon"><!--icon:clapperboard--></span>
-                      <span class="wn-source-info"><span id="file-start-label">Watch a video file</span><small><span class="wn-drop-hint">Choose or drop a file. </span>No account needed.</small></span>
+                      <span class="wn-source-info">
+                        <span id="file-start-label">Watch a video file</span>
+                        <small><span class="wn-drop-hint">Choose or drop a file. </span>No account needed.</small>
+                        <span id="file-start-error" class="wn-file-error" role="alert" hidden></span>
+                      </span>
                       <span class="wn-source-next"><!--icon:chevron-right--></span>
                     </button>
                     <button id="plex-signin-btn" class="primary wn-signin-btn wn-source" type="button">
@@ -288,22 +293,24 @@
                 </span>
                 <h1 id="empty-title">Nothing playing yet</h1>
                 <p id="empty-hint" class="empty-hint">Pick a movie or episode from Media below to start watching together.</p>
+                <p id="empty-disclosure" class="hint wn-empty-disclosure" hidden></p>
+                <div id="empty-contribute-row" class="wn-empty-contribute" hidden>
+                  <label class="wn-share-toggle-head">
+                    <span class="wn-share-toggle-label">Help send the video to others</span>
+                    <input id="empty-contribute-toggle" type="checkbox" role="switch" aria-describedby="empty-contribute-hint" class="watch-switch watch-switch-small" />
+                  </label>
+                  <p id="empty-contribute-hint" class="hint">Uses your upload bandwidth in this room.</p>
+                </div>
                 <div class="empty-actions">
                   <button id="spectator-signin" class="primary" type="button" hidden>Sign in with Plex to watch</button>
+                  <button id="plex-retry" class="primary" type="button" hidden>Retry Plex</button>
+                  <button id="room-playback" class="quiet" type="button" hidden>Pause room</button>
                   <button id="empty-browse" class="empty-browse primary" type="button"><!--icon:clapperboard--><span>Browse media</span></button>
-                  <button id="direct-watch" class="primary" type="button" hidden>Watch from sender</button>
+                  <button id="direct-watch" class="primary" type="button" aria-describedby="empty-disclosure" hidden>Watch from sender</button>
                   <button id="direct-retry" class="primary" type="button" hidden>Retry</button>
                   <button id="file-copy" class="primary" type="button" hidden>Use my own copy</button>
                   <button id="empty-share" class="empty-share quiet" type="button"><!--icon:share--><span>Invite</span></button>
                 </div>
-                <div id="empty-contribute-row" class="wn-empty-contribute" hidden>
-                  <label class="wn-share-toggle-head">
-                    <span class="wn-share-toggle-label">Help send the video to others</span>
-                    <input id="empty-contribute-toggle" type="checkbox" role="switch" class="watch-switch watch-switch-small" />
-                  </label>
-                  <p class="hint">Uses your upload bandwidth in this room.</p>
-                </div>
-                <p id="empty-disclosure" class="hint wn-empty-disclosure" hidden></p>
               </div>
               <section id="ending-stage" class="ending-stage" aria-label="Playback ended" hidden></section>
 
@@ -357,10 +364,16 @@
               </div>
               <p id="seek-feedback" class="seek-feedback" role="status" hidden></p>
               <p id="switch-status" class="seek-feedback" role="status" hidden></p>
+              <div id="room-notice">
+                <span id="room-status" role="status" hidden></span>
+                <button id="room-reconnect" class="quiet watch-control" type="button" hidden>Reconnect</button>
+                <button id="room-dismiss" class="icon-button" type="button" aria-label="Dismiss message" hidden><!--icon:close--></button>
+              </div>
 
               <dialog id="tracks-dialog" class="tracks-dialog watch-dialog" aria-labelledby="tracks-title">
                 <header>
                   <h2 id="tracks-title">Player settings</h2>
+                  <p id="settings-switch-status" role="status" hidden></p>
                   <button id="tracks-close" class="icon-button" type="button" aria-label="Close" title="Close" autofocus></button>
                 </header>
                 <nav class="player-settings-nav" aria-label="Player settings sections">
@@ -368,7 +381,6 @@
                   <button type="button" data-player-section="subtitles" aria-controls="player-page-subtitles" aria-current="false">Subtitles</button>
                   <button type="button" data-player-section="media" aria-controls="player-page-media" aria-current="false">Media information</button>
                 </nav>
-                <p id="settings-switch-status" role="status" hidden></p>
                 <div class="player-settings-body">
                   <div class="player-settings-grid" id="player-page-playback">
                     <section class="settings-panel settings-group">
@@ -661,6 +673,10 @@
                 </div>
               </div>
             </header>
+            <div id="library-unavailable" hidden>
+              <p id="library-error" role="status"></p>
+              <button id="library-retry" type="button" class="quiet">Retry Plex</button>
+            </div>
             <div id="library-content" class="library-content" aria-busy="true"></div>
           </section>
         </section>
@@ -721,8 +737,11 @@
               <input id="movie-file" type="file" accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*" hidden />
               <button type="button" id="file-pick-btn" class="primary wn-file-pick-btn"><!--icon:folder--><span id="file-label">Choose video file</span></button>
               <button type="button" id="file-selected-summary" class="wn-file-summary" hidden>
-                <span id="file-selected-name" class="wn-file-summary-name"></span>
-                <span id="file-selected-size" class="wn-file-summary-size"></span>
+                <span class="wn-file-summary-details">
+                  <span id="file-selected-name" class="wn-file-summary-name"></span>
+                  <span id="file-selected-size" class="wn-file-summary-size"></span>
+                  <span id="file-error" class="wn-file-error" role="alert" hidden></span>
+                </span>
                 <span class="wn-file-change">Change</span>
               </button>
             </div>
@@ -740,12 +759,15 @@
           <div id="file-share-row" class="wn-share-toggle-box" hidden>
             <label class="wn-share-toggle-head">
               <span class="wn-share-toggle-label">Share this video</span>
-              <input id="file-share-toggle" type="checkbox" role="switch" class="watch-switch" checked />
+              <input id="file-share-toggle" type="checkbox" role="switch" class="watch-switch" checked aria-describedby="file-share-hint" />
             </label>
-            <p id="file-share-hint" class="hint"></p>
+            <p id="file-share-hint" class="hint">
+              <span>Viewers can download this video and share it with others in the room. They may see your IP address.</span>
+              <span>Stays on this device. Others will need their own copy.</span>
+            </p>
           </div>
           <p id="file-copy-hint" class="hint" hidden>Use the same cut. Your copy stays on this device unless you choose to share it.</p>
-          <p id="file-error" class="wn-error-line" role="alert" hidden></p>
+          <p id="file-form-error" class="wn-error-line" role="alert" hidden></p>
           <button type="submit" id="file-submit" class="primary" hidden>Create &amp; share</button>
         </form>
       </dialog>
