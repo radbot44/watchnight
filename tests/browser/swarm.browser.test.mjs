@@ -111,6 +111,12 @@ async function advancing(page, kind = 'hls') {
   return page.evaluate(() => window.plexProbe.frame);
 }
 
+async function assertAligned(page, peer, kind, label) {
+  const [a, b] = await Promise.all([advancing(page, kind), advancing(peer)]);
+  const skew = Math.abs(1000 * (a.time - b.time) - (a.at - b.at));
+  assert.ok(skew < 250, `${label} ${skew.toFixed()} ms out of sync`);
+}
+
 for (const engine of ['Chromium', 'Firefox']) {
   async function plexPair(t, original) {
     const page = await (engine === 'Chromium' ? chrom : ff).newPage();
@@ -150,13 +156,13 @@ for (const engine of ['Chromium', 'Firefox']) {
     if (engine === 'Chromium') await pip.close();
     else await page.evaluate(() => window.documentPictureInPicture.window.close());
     await page.waitForSelector('#stage');
-    await Promise.all([advancing(page), advancing(peer)]);
+    await assertAligned(page, peer, 'hls', 'After closing PiP');
     const reopened = await openDocumentPiP(page);
     await selectTrack(reopened, 'quality', 'direct');
     await Promise.all([advancing(page, 'original'), advancing(peer)]);
     await page.click('#pip-return');
     await page.waitForSelector('#stage');
-    await Promise.all([advancing(page, 'original'), advancing(peer)]);
+    await assertAligned(page, peer, 'original', 'After returning from PiP');
   });
 
   test(engine + ' Plex refusal keeps playing, restores audio on the part and allows retry', {
@@ -291,9 +297,7 @@ for (const engine of ['Chromium', 'Firefox']) {
     await selectTrack(page, 'quality', 'direct');
     await page.waitForFunction(() => document.querySelector('#quality').value === 'direct' &&
       window.plexProbe.frame.kind === 'original');
-    const [a, b] = await Promise.all([advancing(page, 'original'), advancing(peer)]);
-    const skew = Math.abs(1000 * (a.time - b.time) - (a.at - b.at));
-    assert.ok(skew < 250, `Returned to Original ${skew.toFixed()} ms out of sync`);
+    await assertAligned(page, peer, 'original', 'Returned to Original');
     assert.equal(await page.inputValue('#audio-track'), '13');
   });
 

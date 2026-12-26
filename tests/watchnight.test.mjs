@@ -1189,6 +1189,138 @@ test('WN-04 & WN-11: createRoomClient withholds readiness until player aligns to
   assert.equal(readyStateMsg.viewers.find(v => v.name === 'ViewerB').ready, true);
 });
 
+// Deliver socket events in a controlled order so a queued clock reply, frame
+// and new socket snapshot cannot race the test's assertions.
+async function visibilityClient(t) {
+  const { createRoomClient } = await import('../dist/public/room.js');
+  const sockets = [];
+  class Socket extends EventTarget {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 3;
+    readyState = Socket.CONNECTING;
+    sent = [];
+    constructor() { super(); sockets.push(this); }
+    open() { this.readyState = Socket.OPEN; this.dispatchEvent(new Event('open')); }
+    close() { this.readyState = Socket.CLOSED; this.dispatchEvent(new Event('close')); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    messages(type) { return this.sent.filter(m => m.type === type); }
+    receive(msg) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(msg) })); }
+    clockReply(request, now) {
+      this.receive({
+        type: 'clock', clientSentAt: request.clientSentAt, clockEpoch: 'test',
+        serverReceivedAt: now, serverSentAt: now, serverProcessingMs: 0,
+      });
+    }
+  }
+  const opener = new EventTarget(), pip = new EventTarget();
+  opener.visibilityState = pip.visibilityState = 'visible';
+  const stage = { ownerDocument: opener };
+  const player = {
+    readyState: 4, duration: 120, currentTime: 2, paused: false, playbackRate: 1,
+    bufferedAhead: () => 5,
+    play() { this.paused = false; },
+    pause() { this.paused = true; },
+  };
+  const frames = new Set();
+  const surface = Object.assign(new EventTarget(), {
+    stageElement: () => stage,
+    ubuplayer: () => player,
+    supportsFrameCallback: () => true,
+    requestFrame(callback) { frames.add(callback); return callback; },
+    cancelFrame(callback) { frames.delete(callback); },
+  });
+  const client = createRoomClient({
+    roomId: 'test', displayName: 'Viewer', origin: base, watchPlayer: { surface }, WebSocketImpl: Socket,
+    identity: { viewerSecret: 'viewer-secret', viewerId: crypto.randomUUID() },
+  });
+  t.after(() => client.close());
+  const socket = sockets[0];
+  const state = {
+    type: 'state', you: {}, media: { duration: 120 }, mediaVersion: 'v1', readinessVersion: 'r1',
+    state: { position: 2, duration: 120, paused: false }, serverNow: 1000,
+  };
+  socket.open();
+  socket.receive(state);
+  client.markMediaLoaded(state.mediaVersion);
+  surface.dispatchEvent(new Event('playing'));
+  function move(doc) { stage.ownerDocument = doc; client.observePlayerVisibility(); }
+  function visibility(doc, value) {
+    doc.visibilityState = value;
+    doc.dispatchEvent(new Event('visibilitychange'));
+  }
+  return { client, socket, sockets, state, opener, pip, player, frames, surface, move, visibility };
+}
+
+test('createRoomClient tracks the active PiP document and recovers on a fresh foreground clock', async t => {
+  const { socket, opener, pip, player, frames, move, visibility } = await visibilityClient(t);
+  assert.equal(socket.messages('ready').length, 0, 'a moving target needs a usable clock');
+  assert.equal(frames.size, 1);
+  player.playbackRate = 1.03;
+  move(pip);
+  visibility(opener, 'hidden');
+  assert.equal(player.playbackRate, 1.03, 'the hidden opener must not interrupt a visible PiP');
+  assert.equal(frames.size, 1);
+  assert.equal(socket.messages('clock').length, 1);
+
+  move(opener);
+  assert.equal(player.playbackRate, 1, 'a hidden player drops any active drift correction');
+  assert.equal(frames.size, 0);
+  move(pip);
+  visibility(pip, 'visible');
+  assert.equal(frames.size, 1);
+  const probes = socket.messages('clock');
+  assert.equal(probes.length, 2, 'only the actual transition should trigger a new probe');
+  socket.clockReply(probes[0], 50000);
+  assert.equal(player.currentTime, 2, 'a pre-suspension probe cannot drive recovery');
+  socket.clockReply(probes[1], 8000);
+  assert.ok(Math.abs(player.currentTime - 9) < 0.1, 'recover immediately without waiting for a frame or timer');
+  await Promise.resolve();
+  assert.equal(socket.messages('ready').length, 1);
+
+  visibility(pip, 'hidden');
+  player.currentTime = 3;
+  visibility(pip, 'visible');
+  assert.ok(Math.abs(player.currentTime - 9) < 0.1, 'a usable clock permits immediate foreground catch-up');
+  await Promise.resolve();
+  assert.equal(socket.messages('ready').length, 1);
+  assert.equal(socket.messages('command').length, 0, 'local recovery never seeks the room');
+});
+
+test('createRoomClient waits for a reconnect snapshot before resuming or reporting Ready', async t => {
+  const { client, socket, sockets, state, opener, pip, player, surface, visibility, move } = await visibilityClient(t);
+  socket.clockReply(socket.messages('clock')[0], 8000);
+  await Promise.resolve();
+  assert.equal(socket.messages('ready').length, 1);
+  visibility(opener, 'hidden');
+  socket.close();
+  player.currentTime = 4;
+  player.paused = true;
+  visibility(opener, 'visible');
+  visibility(opener, 'hidden');
+  visibility(opener, 'visible');
+  assert.equal(sockets.length, 2, 'foreground events must share the connecting socket');
+  const replacement = sockets[1];
+  replacement.open();
+  replacement.clockReply(replacement.messages('clock')[0], 11000);
+  surface.dispatchEvent(new Event('canplay'));
+  await Promise.resolve();
+  assert.equal(player.currentTime, 4);
+  assert.equal(player.paused, true);
+  assert.equal(replacement.messages('ready').length, 0);
+  replacement.receive({ ...state, state: { ...state.state, position: 17, paused: true }, readinessVersion: 'r2' });
+  await Promise.resolve();
+  assert.equal(player.currentTime, 17);
+  assert.deepEqual(replacement.messages('ready'), [
+    { type: 'ready', mediaVersion: 'v1', readinessVersion: 'r2', ready: true },
+  ]);
+  client.close();
+  move(pip);
+  visibility(pip, 'hidden');
+  visibility(pip, 'visible');
+  assert.equal(sockets.length, 2);
+});
+
 test('WN-05: readinessTimedOut extends wait when 0 viewers are ready and starts when at least 1 viewer is ready', async t => {
   const [roomWaitId, roomStartId] = await Promise.all([createRoom(), createRoom()]);
   const waitHost = await join(t, roomWaitId, undefined, base, 'WaitHost');

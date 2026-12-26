@@ -48,6 +48,7 @@ export function createRoomClient({
   let reconnectAttempts = 0;
   let clockTimer = null;
   let lastPingId = 0;
+  let refreshAfterClock = false;
   let frameHandle;
   const pendingPings = new Map();
   const pendingCommands = new Map();
@@ -103,19 +104,20 @@ export function createRoomClient({
   };
 
   let playerDocument;
+  let playerVisible = true;
   function visibilityState() {
     return playerDocument?.visibilityState || 'visible';
   }
 
   // Keep sampling visible PiP playback when the room tab is in the background.
   function observePlayerVisibility() {
+    if (closed) return;
     const doc = surface.stageElement?.()?.ownerDocument || globalThis.document;
     if (doc === playerDocument) return;
-    const previous = visibilityState();
     playerDocument?.removeEventListener?.('visibilitychange', onVisibilityChange);
     playerDocument = doc;
     playerDocument?.addEventListener?.('visibilitychange', onVisibilityChange);
-    if (previous !== visibilityState()) onVisibilityChange();
+    onVisibilityChange();
   }
 
   function contextKey(value = state) {
@@ -183,18 +185,21 @@ export function createRoomClient({
 
   function isAlignedForReady() {
     if (playerAdapter.readyState() < 2 || playerAdapter.seeking()) return false;
-    const liveTarget = expectedPosition();
-    const target = Number.isFinite(liveTarget) ? liveTarget : Number(state?.state?.position);
-    if (!Number.isFinite(target)) return true;
+    // A moving room's last snapshot is not a target until our clock is usable.
+    // Timing.target still returns the exact position for a paused room.
+    const target = expectedPosition();
+    if (!Number.isFinite(target)) return false;
     const { ceiling } = Timing.nearEndBounds(Number(state?.state?.duration) || 0, playerAdapter.duration());
     const readyTarget = Math.max(0, Math.min(target, ceiling));
     const band = readyTarget === 0 ? 0.35 : 0.65;
     return Math.abs(playerAdapter.currentTime() - readyTarget) <= band;
   }
 
+  const connected = () => joined && ws?.readyState === WebSocketImpl.OPEN;
+  const mediaReady = () => Boolean(state?.media && mediaLoadedVersion === state.mediaVersion && !playbackError);
+
   function reportReadiness() {
-    if (!joined || ws?.readyState !== WebSocketImpl.OPEN) return Promise.resolve();
-    if (!state?.media || mediaLoadedVersion !== state.mediaVersion || !state.readinessVersion) return Promise.resolve();
+    if (!connected() || !mediaReady() || !state.readinessVersion) return Promise.resolve();
     const key = `${state.mediaVersion}:${state.readinessVersion}`;
     if (lastReadinessReported === key) return Promise.resolve();
     if (!isAlignedForReady()) return Promise.resolve();
@@ -204,7 +209,6 @@ export function createRoomClient({
     return Promise.resolve();
   }
 
-  const mediaReady = () => Boolean(state?.media && mediaLoadedVersion === state.mediaVersion && !playbackError);
   const sync = createSync({
     player: playerAdapter,
     clock,
@@ -220,7 +224,9 @@ export function createRoomClient({
       readyVersion,
       syncCorrectionMode: getSyncCorrectionMode?.() || 'speed',
     }),
-    mediaReady,
+    // Reconnecting keeps the decoder warm, but its previous room snapshot
+    // must not drive a seek or play before the new socket has joined.
+    mediaReady: () => connected() && mediaReady(),
     expected: expectedPosition,
     decodedFrames: () => surface.playbackQuality?.()?.totalVideoFrames || 0,
     streamKind: () => watchPlayer.getMode?.() || (surface.isUbuPlayer?.() ? 'ubuplayer' : 'default'),
@@ -329,6 +335,7 @@ export function createRoomClient({
     reconnectTimer = null;
     const socket = new WebSocketImpl(wsEndpoint());
     joined = false;
+    refreshAfterClock = true;
     ws = socket;
     onConnection?.('connecting');
     socket.addEventListener('open', () => {
@@ -362,7 +369,11 @@ export function createRoomClient({
       if (msg.type === 'clock') {
         const req = pendingPings.get(msg.clientSentAt);
         pendingPings.delete(msg.clientSentAt);
-        if (req) clock.add(req, msg);
+        if (!req || !clock.add(req, msg)) return;
+        if (refreshAfterClock && clock.read().valid) {
+          refreshAfterClock = false;
+          if (playerVisible && connected()) void sync.synchronize().then(reportReadiness);
+        }
         return;
       }
       if (msg.type === 'ack' && msg.reqId) {
@@ -418,12 +429,8 @@ export function createRoomClient({
     socket.addEventListener('close', () => {
       if (ws !== socket) return;
       ws = null;
-      clearInterval(clockTimer);
-      pendingPings.clear();
-      rejectPendingCommands('Connection lost.');
-      lastReadinessReported = '';
+      disconnected('Connection lost.');
       if (!closed) {
-        onConnection?.('disconnected');
         const baseDelay = Math.min(15_000, 1000 * (2 ** Math.min(4, reconnectAttempts++)));
         const jitter = Math.round(Math.random() * 400);
         reconnectTimer = setTimeout(connect, baseDelay + jitter);
@@ -431,45 +438,53 @@ export function createRoomClient({
     });
   }
 
+  function disconnected(reason) {
+    joined = false;
+    clearInterval(clockTimer);
+    pendingPings.clear();
+    rejectPendingCommands(reason);
+    lastReadinessReported = '';
+    readyVersion = null;
+    sync.event('offline');
+    onConnection?.('disconnected');
+  }
+
   function reconnect() {
     if (closed) return;
     reconnectAttempts = 0;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
-    clearInterval(clockTimer);
     if (ws) {
-      pendingPings.clear();
-      rejectPendingCommands('Reconnecting.');
-      onConnection?.('disconnected');
-      lastReadinessReported = '';
       const stale = ws;
       ws = null;
+      disconnected('Reconnecting.');
       try { stale.close(4000, 'Reconnect'); } catch {}
     }
     connect();
   }
 
   function onVisibilityChange() {
-    if (closed) return;
-    if (visibilityState() !== 'visible') {
-      stopFrameSampling('hidden');
+    const visible = visibilityState() === 'visible';
+    if (closed || visible === playerVisible) return;
+    playerVisible = visible;
+    sync.event('visibilitychange');
+    if (!visible) {
+      stopFrameSampling();
       return;
     }
     scheduleFrameSample();
-    if (ws && ws.readyState === WebSocketImpl.OPEN) {
+    if (ws?.readyState === WebSocketImpl.OPEN) {
+      // Discard replies queued while suspended. Catch up now if possible,
+      // then recheck once with the first accepted foreground measurement.
+      pendingPings.clear();
+      refreshAfterClock = true;
       pingClock();
-    } else if (!ws || ws.readyState === WebSocketImpl.CLOSED) {
-      reconnectAttempts = 0;
-      connect();
-    }
+      if (connected() && Number.isFinite(expectedPosition())) void sync.synchronize().then(reportReadiness);
+    } else onOnline();
   }
 
   function onOnline() {
-    if (closed) return;
-    if (!ws || ws.readyState === WebSocketImpl.CLOSED) {
-      reconnectAttempts = 0;
-      connect();
-    }
+    if (!ws || ws.readyState === WebSocketImpl.CLOSED) reconnect();
   }
 
   observePlayerVisibility();
