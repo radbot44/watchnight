@@ -2332,6 +2332,7 @@ function moveStage(win) {
   const placeholder = $('pip-placeholder');
   pipWindow = win;
   placeholder.hidden = !win;
+  watchPlayer.surface.beforeStageMove(win || window);
   if (win) {
     win.document.body.append(stageEl);
     win.document.addEventListener('keydown', handleStageKeydown);

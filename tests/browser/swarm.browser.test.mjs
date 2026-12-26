@@ -145,7 +145,10 @@ for (const engine of ['Chromium', 'Firefox']) {
     await pip.waitForFunction(() => document.querySelector('#video').paused);
     await pip.keyboard.press('k');
     await Promise.all([advancing(page), advancing(peer)]);
-    await page.click('#pip-return');
+    // Close at the browser level with the promoted HLS decoder still playing.
+    // advancing() requires new frame callbacks from that decoder after return.
+    if (engine === 'Chromium') await pip.close();
+    else await page.evaluate(() => window.documentPictureInPicture.window.close());
     await page.waitForSelector('#stage');
     await Promise.all([advancing(page), advancing(peer)]);
     const reopened = await openDocumentPiP(page);

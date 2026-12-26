@@ -152,6 +152,13 @@ export function createRoomClient({
     frameHandle = surface.requestFrame((at, metadata) => {
       frameHandle = undefined;
       if (closed || !state?.media) return;
+      // A compositor sample has a real media time but no display deadline.
+      // Use position-based sync until native presentation timing returns.
+      if (metadata?.sampled) {
+        presentation.interrupt('display-time-unavailable');
+        scheduleFrameSample();
+        return;
+      }
       const displayAt = Number.isFinite(metadata?.expectedDisplayTime) ? metadata.expectedDisplayTime : at;
       const t = clock.read(displayAt);
       const target = t.valid ? Timing.target(state, t.serverTime) : undefined;
