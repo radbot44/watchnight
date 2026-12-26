@@ -102,8 +102,20 @@ export function createRoomClient({
     measureStart: () => playerAdapter._active().measureStart?.() ?? Promise.resolve(undefined),
   };
 
+  let playerDocument;
   function visibilityState() {
-    return globalThis.document?.visibilityState || 'visible';
+    return playerDocument?.visibilityState || 'visible';
+  }
+
+  // Keep sampling visible PiP playback when the room tab is in the background.
+  function observePlayerVisibility() {
+    const doc = surface.stageElement?.()?.ownerDocument || globalThis.document;
+    if (doc === playerDocument) return;
+    const previous = visibilityState();
+    playerDocument?.removeEventListener?.('visibilitychange', onVisibilityChange);
+    playerDocument = doc;
+    playerDocument?.addEventListener?.('visibilitychange', onVisibilityChange);
+    if (previous !== visibilityState()) onVisibilityChange();
   }
 
   function contextKey(value = state) {
@@ -258,7 +270,7 @@ export function createRoomClient({
     clearTimeout(reconnectTimer);
     clearInterval(clockTimer);
     stopFrameSampling('reset');
-    globalThis.document?.removeEventListener?.('visibilitychange', onVisibilityChange);
+    playerDocument?.removeEventListener?.('visibilitychange', onVisibilityChange);
     globalThis.window?.removeEventListener?.('online', onOnline);
     for (const remove of cleanups) remove();
     rejectPendingCommands(reason);
@@ -453,12 +465,13 @@ export function createRoomClient({
     }
   }
 
-  globalThis.document?.addEventListener?.('visibilitychange', onVisibilityChange);
+  observePlayerVisibility();
   globalThis.window?.addEventListener?.('online', onOnline);
   connect();
 
   return {
     getState: () => state,
+    observePlayerVisibility,
     mediaReady,
     serverNow: () => {
       const t = clock.read();

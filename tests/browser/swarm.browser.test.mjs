@@ -66,6 +66,18 @@ async function selectTrack(page, id, value) {
   await page.click(`#player-settings-choices button[data-value="${value}"]`);
 }
 
+async function openDocumentPiP(page, { shortcut = false } = {}) {
+  await page.hover('#stage');
+  const [pip] = await Promise.all([
+    page.context().waitForEvent('page', { timeout: 5000 }),
+    shortcut ? page.keyboard.press('p') : page.click('#pip'),
+  ]);
+  pip.setDefaultTimeout(5000);
+  await pip.waitForSelector('#stage');
+  await page.waitForSelector('#pip-return');
+  return pip;
+}
+
 async function watchBounds(page, ...selectors) {
   const boxes = () => Promise.all(selectors.map(selector => page.locator(selector).boundingBox()));
   const before = await boxes();
@@ -115,6 +127,34 @@ for (const engine of ['Chromium', 'Firefox']) {
     const plan = await startPlexPair(server.origin, page, peer, original);
     return { page, peer, plan };
   }
+
+  test(engine + ' Plex Document PiP keeps both viewers playing across decoder changes', {
+    skip: plexSkip, timeout: 60000,
+  }, async t => {
+    const { page, peer } = await plexPair(t, true);
+    if (!await page.evaluate(() => Boolean(window.documentPictureInPicture?.requestWindow))) {
+      return t.skip('Document Picture-in-Picture unavailable');
+    }
+    const pip = await openDocumentPiP(page);
+    await Promise.all([advancing(page, 'original'), advancing(peer)]);
+    await selectTrack(pip, 'quality', '1080p8');
+    await pip.waitForFunction(width => document.querySelector('#video').videoWidth === width, plexWidths.retry);
+    await Promise.all([advancing(page), advancing(peer)]);
+    await pip.keyboard.press('k');
+    await peer.waitForFunction(() => window.plexProbe.state.state.paused);
+    await pip.waitForFunction(() => document.querySelector('#video').paused);
+    await pip.keyboard.press('k');
+    await Promise.all([advancing(page), advancing(peer)]);
+    await page.click('#pip-return');
+    await page.waitForSelector('#stage');
+    await Promise.all([advancing(page), advancing(peer)]);
+    const reopened = await openDocumentPiP(page);
+    await selectTrack(reopened, 'quality', 'direct');
+    await Promise.all([advancing(page, 'original'), advancing(peer)]);
+    await page.click('#pip-return');
+    await page.waitForSelector('#stage');
+    await Promise.all([advancing(page, 'original'), advancing(peer)]);
+  });
 
   test(engine + ' Plex refusal keeps playing, restores audio on the part and allows retry', {
     skip: plexSkip, timeout: 60000,
@@ -1168,19 +1208,33 @@ for (const engine of ['Chromium', 'Firefox']) {
     await waitTime(page, 0.5);
     assert.equal(await page.locator('.wn-first-play').count(), 0);
     await page.locator('#stage').hover({ position: { x: 20, y: 40 } });
-    if (await page.evaluate(() => Boolean(window.documentPictureInPicture?.requestWindow))) {
-      const opening = ctx.waitForEvent('page');
-      await page.click('#pip');
-      const pip = await opening;
-      await pip.waitForSelector('#stage');
+    const docPip = await page.evaluate(() => Boolean(window.documentPictureInPicture?.requestWindow));
+    if (docPip) {
+      const pip = await openDocumentPiP(page);
+      instrumentPage(pip, 'PiP', collector);
+      await pip.setViewportSize({ width: 510, height: 230 });
+      assert.deepEqual(await pip.locator('#stage').boundingBox(), { x: 0, y: 0, width: 510, height: 230 });
       assert.ok(await pip.isDisabled('#fullscreen'));
       await pip.hover('#stage');
       await pip.hover('#player-play');
       await pip.waitForSelector('.watch-popover.visible kbd');
+      await pip.keyboard.press('m');
+      assert.equal(await pip.getAttribute('#player-mute', 'aria-pressed'), 'true');
+      await pip.click('#player-mute');
+      await pip.click('#volume-panel-mute');
+      assert.equal(await pip.getAttribute('#player-mute', 'aria-pressed'), 'false');
+      await pip.keyboard.press('Escape');
+      await pip.click('#timeline', { position: { x: 10, y: 10 } });
+      const seek = await pip.locator('#timeline').evaluate(el => el.valueAsNumber);
+      await waitTime(pip, seek + 0.5);
+      await pip.click('#previous');
+      await pip.waitForFunction(() => document.querySelector('#timeline').valueAsNumber < 2);
       await pip.click('#pip');
       await page.waitForSelector('#stage');
       assert.ok(await page.isEnabled('#fullscreen'));
       await page.hover('#stage');
+    } else {
+      assert.ok(await page.isHidden('#pip'));
     }
     await page.click('#tracks-open');
     const audio = page.locator('#settings-audio-track');
@@ -1196,6 +1250,28 @@ for (const engine of ['Chromium', 'Firefox']) {
       buffer: Buffer.from('1\n00:00:00,000 --> 00:00:20,000\nScreening\n'),
     });
     await page.waitForSelector('#captions-toggle[aria-pressed="true"]', { state: 'attached' });
+    if (docPip) {
+      const pip = await openDocumentPiP(page, { shortcut: true });
+      instrumentPage(pip, 'PiP with captions', collector);
+      const cues = pip.locator('.subtitle-text-layer').getByText('Screening');
+      await cues.waitFor();
+      await pip.keyboard.press('c');
+      await cues.waitFor({ state: 'hidden' });
+      await pip.keyboard.press('c');
+      await cues.waitFor();
+      await pip.hover('#stage');
+      await pip.click('#tracks-open');
+      await pip.click('#settings-more');
+      await pip.waitForSelector('#tracks-dialog:modal');
+      const before = await pip.locator('#timeline').evaluate(el => el.valueAsNumber);
+      // Trigger the browser pagehide path independently of the Return button.
+      await page.evaluate(() => window.documentPictureInPicture.window.close());
+      await page.waitForSelector('#stage');
+      await waitTime(page, before + 0.5);
+      assert.ok(await page.isHidden('#pip-return'));
+      assert.equal(await page.locator('#tracks-dialog').evaluate(el => el.open), false);
+      assert.ok(await page.locator('.subtitle-text-layer').getByText('Screening').isVisible());
+    }
     await page.hover('#stage');
     await page.click('#tracks-open');
     await page.waitForSelector('#settings-subtitle-sync');
@@ -1203,6 +1279,18 @@ for (const engine of ['Chromium', 'Firefox']) {
     if (await audio.isEnabled()) {
       await audio.click();
       await page.locator('#player-settings-choices [aria-checked="true"]').waitFor({ state: 'visible' });
+    }
+    if (docPip) {
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      const pip = await openDocumentPiP(page);
+      const closed = pip.waitForEvent('close');
+      await page.click('#room-menu-btn');
+      await page.click('.wn-menu:popover-open .room-tools-item:has-text("Leave room")');
+      await closed;
+      await page.waitForURL(server.origin + '/');
+      await page.waitForSelector('#file-start');
+      assert.equal(await page.locator('#stage').count(), 1);
     }
     assertCleanCollector(collector);
   });
@@ -1380,13 +1468,29 @@ test(
         document.querySelector('#title')?.textContent?.trim() === 'Episode 2' &&
         (document.querySelector('.queue-now-playing .direct-transfer .direct-status')?.textContent || '').includes('Available locally'),
     );
-    await host.page.locator('#timeline').evaluate(el => {
+    // A cached guest file can be available before the host can seek the new video.
+    await host.page.waitForFunction(() => {
+      const timeline = document.querySelector('#timeline');
+      return document.querySelector('#title')?.textContent?.trim() === 'Episode 2' &&
+        !timeline.disabled && Number(timeline.max) > 3.5 && document.querySelectorAll('.wn-ready-dot.is-ready').length === 2;
+    });
+    const player = await host.page.evaluate(() => Boolean(window.documentPictureInPicture?.requestWindow))
+      ? await openDocumentPiP(host.page) : host.page;
+    await player.locator('#timeline').evaluate(el => {
       el.value = Math.max(0, Number(el.max) - 3.5);
       el.dispatchEvent(new Event('change'));
     });
-    await host.page.waitForSelector('#ending-watch-again:not([hidden])', { timeout: 20_000 });
-    await host.page.click('#ending-watch-again');
-    await Promise.all([waitTime(host.page, 1.5), waitTime(guest.page, 1.5)]);
+    await player.waitForSelector('#ending-watch-again:not([hidden])', { timeout: 20_000 });
+    await player.click('#ending-watch-again');
+    await Promise.all([player, guest.page].map(p => p.waitForFunction(() => {
+      const timeline = document.querySelector('#timeline');
+      return document.querySelector('#ending-stage').hidden && timeline.valueAsNumber < 10;
+    }, null, { timeout: 20_000 })));
+    await Promise.all([waitTime(player, 1.5), waitTime(guest.page, 1.5)]);
+    if (player !== host.page) {
+      await host.page.click('#pip-return');
+      await host.page.waitForSelector('#stage');
+    }
     assert.ok((await guest.page.innerText('.queue-now-playing .direct-transfer .direct-status')).includes('Available locally'));
 
     // 7. Explicit Stop sharing revokes the entire swarm immediately

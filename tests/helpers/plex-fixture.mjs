@@ -57,12 +57,13 @@ function instrumentViewer({ id, original, guest }) {
     }
   };
   // Only count the displayed source. A prepared decoder can also be producing frames.
+  let stage;
   const present = (kind, time) => { probe.frame = { kind, time, at: Date.now() }; };
   window.Worker = class extends Worker {
     constructor(...args) {
       super(...args);
       this.addEventListener('message', ({ data }) => {
-        if (data?.type === 'framePresented' && document.querySelector('#ubuplayer-canvas:not([hidden])')) {
+        if (data?.type === 'framePresented' && stage?.querySelector('#ubuplayer-canvas:not([hidden])')) {
           present('original', data.mediaTime);
         }
       });
@@ -71,7 +72,7 @@ function instrumentViewer({ id, original, guest }) {
   // Promotion can attach an already-playing video to the stage.
   let active;
   function observeVideo() {
-    const video = document.getElementById('video');
+    const video = stage.querySelector('#video');
     if (!video || video === active) return;
     active = video;
     video.requestVideoFrameCallback(function frame(_, meta) {
@@ -81,7 +82,8 @@ function instrumentViewer({ id, original, guest }) {
     });
   }
   document.addEventListener('DOMContentLoaded', () => {
-    new MutationObserver(observeVideo).observe(document.querySelector('#stage'), { childList: true });
+    stage = document.getElementById('stage');
+    new MutationObserver(observeVideo).observe(stage, { childList: true });
     observeVideo();
   });
 }

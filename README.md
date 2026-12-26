@@ -25,6 +25,8 @@ The playback source shows **Local file** for your own copy, **Direct from viewer
 
 When only the host can control playback, “Host controls playback” appears beside the ready or viewer count in the player. **?** hides shared playback shortcuts. You can still join playback locally, adjust volume and change captions.
 
+Press **P** or select **Picture-in-Picture** to float the video. On narrow screens, look in **Player settings**. Browsers with Document Picture-in-Picture keep the controls and captions in the floating window. Press **P** again or choose **Return video** on the room page to bring it back. Browsers with only native video Picture-in-Picture can float compatible video streams without the room controls.
+
 If Plex cannot play the room’s title, you stay in the room as a spectator. **Retry Plex** checks your servers and looks for the title again. While the player is unavailable, use **Pause room** or **Play room** to change playback for everyone if the host allows it.
 
 When you change Plex quality or a transcoded audio track, your current stream continues while the new one loads and catches up to the room. The player shows progress and any failure in fullscreen and in settings. You can retry the same option. Your friend keeps their own playback settings. Preparing a change can briefly require two streams from your Plex server. WatchNight retries temporary failures when releasing the old stream.

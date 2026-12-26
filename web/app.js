@@ -35,7 +35,9 @@ const PREFS_KEY = 'watchnight.playerPrefs';
 const PHONE_MQ = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 700px)');
 const SINGLE_COL_MQ = matchMedia('(max-width: 1100px)');
 let pipWindow = null;
-const $ = id => document.getElementById(id) || pipWindow?.document?.getElementById(id);
+let pipOpening = false;
+const stageEl = document.getElementById('stage');
+const $ = id => document.getElementById(id) || stageEl.ownerDocument.getElementById(id);
 
 const DEFAULT_PREFS = {
   volume: 100,
@@ -202,7 +204,7 @@ let trackInfo = { audioTracks: [], subtitleTracks: [], selectedAudioId: null, se
 const receivingFile = { label: 'Direct from viewer', badge: 'P2P' };
 const cachedFile = { label: 'Cached copy', badge: 'CACHE' };
 let directSource = receivingFile;
-let localSubFile = null;
+let localSubtitle = null;
 let mediaError = '';
 let unsupportedDirectFile = null;
 let scrubbing = false;
@@ -313,7 +315,7 @@ function buildPlayerUIState() {
   const st = roomClient?.getState();
   const audio = trackInfo.audioTracks || [];
   const subtitles = [
-    ...(localSubFile ? [{ id: 'local', title: localSubFile.name, language: 'Local', available: true }] : []),
+    ...(localSubtitle ? [{ id: 'local', title: localSubtitle.name, language: 'Local', available: true }] : []),
     ...(trackInfo.subtitleTracks || []),
   ];
   return {
@@ -333,7 +335,7 @@ function buildPlayerUIState() {
       audio,
       subtitles,
       audioId: trackInfo.selectedAudioId || '',
-      subtitleId: localSubFile ? 'local' : (trackInfo.selectedSubtitleId || ''),
+      subtitleId: localSubtitle?.enabled ? 'local' : (trackInfo.selectedSubtitleId || ''),
       subtitleDelivery: trackInfo.subtitleDelivery || 'auto',
       subtitleOffset: captions.offset || 0,
     },
@@ -342,6 +344,7 @@ function buildPlayerUIState() {
 
 const playerUI = uburoomPlayerUI.mount({
   getState: buildPlayerUIState,
+  shortcuts: { pip: 'P' },
   getAudioChange: () => {
     const next = watchPlayer.pendingAudioId();
     if (!next || next === trackInfo.selectedAudioId) return null;
@@ -367,15 +370,7 @@ const playerUI = uburoomPlayerUI.mount({
     const getTarget = () => roomClient?.expectedPosition() ?? watchPlayer.surface.currentTime();
     if ('quality' in patch) watchPlayer.setQuality(patch.quality, getTarget);
     if ('audioId' in patch) watchPlayer.setAudioTrack(patch.audioId, getTarget);
-    if ('subtitleId' in patch) {
-      const subId = !patch.subtitleId || patch.subtitleId === 'off' ? null : patch.subtitleId;
-      if (!subId && localSubFile) {
-        localSubFile = null;
-        $('local-subtitle-clear').hidden = true;
-      }
-      watchPlayer.setSubtitleTrack(subId, getTarget);
-      trackInfo.selectedSubtitleId = watchPlayer.getSubtitleId();
-    }
+    if ('subtitleId' in patch) selectSubtitle(patch.subtitleId);
     if ('subtitleMode' in patch) {
       prefs.subtitleMode = patch.subtitleMode;
       savePrefs();
@@ -881,12 +876,11 @@ export async function checkCopy(file, media, signal) {
   return { file, durationMs, fileId: media?.fileId };
 }
 
-let transferRenderQueued = false;
+let transferFrame;
 function scheduleTransferRender() {
-  if (transferRenderQueued) return;
-  transferRenderQueued = true;
-  requestAnimationFrame(() => {
-    transferRenderQueued = false;
+  if (transferFrame !== undefined) return;
+  transferFrame = stageEl.ownerDocument.defaultView.requestAnimationFrame(() => {
+    transferFrame = undefined;
     renderTransport();
     renderTransferSurfaces();
   });
@@ -992,34 +986,47 @@ $('local-file-clear').onclick = () => {
   playerUI.render();
 };
 
+// Off hides the cues but keeps the file available to the captions toggle.
+// Only Clear or a media change should discard the viewer's chosen file.
+function selectSubtitle(id) {
+  const local = id === 'local' && localSubtitle;
+  if (localSubtitle) {
+    if (!local && localSubtitle.enabled) void captions.setLocalSubtitle(null);
+    localSubtitle.enabled = Boolean(local);
+  }
+  if (!local || trackInfo.selectedSubtitleId) {
+    watchPlayer.setSubtitleTrack(local || id === 'off' ? null : id || null, getTargetPos);
+    trackInfo.selectedSubtitleId = watchPlayer.getSubtitleId();
+  }
+  if (local?.spec) void captions.setLocalSubtitle(local.spec);
+}
+
 $('local-subtitle-choose').onclick = () => $('local-subtitle-input').click();
 $('local-subtitle-input').onchange = async e => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
-  if (trackInfo.selectedSubtitleId) {
-    trackInfo.selectedSubtitleId = null;
-    watchPlayer.setSubtitleTrack(null, getTargetPos);
-  }
-  localSubFile = file;
+  const track = { name: file.name, enabled: true };
+  localSubtitle = track;
   $('local-subtitle-clear').hidden = false;
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  const key = `file:${file.name}:${file.size}`;
   if (ext === 'ass' || ext === 'ssa' || ext === 'sup') {
     const data = new Uint8Array(await file.arrayBuffer());
-    if (localSubFile !== file) return;
-    await captions.setLocalSubtitle({ key: `file:${file.name}:${file.size}`, format: ext === 'sup' ? 'pgs' : 'ass', data, fileName: file.name });
+    track.spec = { key, format: ext === 'sup' ? 'pgs' : 'ass', data, fileName: file.name };
   } else {
     const cues = parseSubtitleText(await file.text());
-    if (localSubFile !== file) return;
-    await captions.setLocalSubtitle({ key: `file:${file.name}:${file.size}`, format: 'cues', cues });
+    track.spec = { key, format: 'cues', cues };
   }
+  if (localSubtitle !== track || !track.enabled) return;
+  selectSubtitle('local');
   renderTrackControls();
   playerUI.render();
 };
 $('local-subtitle-clear').onclick = () => {
-  localSubFile = null;
+  if (localSubtitle?.enabled) void captions.setLocalSubtitle(null);
+  localSubtitle = null;
   $('local-subtitle-clear').hidden = true;
-  captions.setLocalSubtitle(null);
   renderTrackControls();
   playerUI.render();
 };
@@ -1041,11 +1048,11 @@ function renderTrackControls() {
   const sSel = $('subtitle-track');
   const sList = trackInfo.subtitleTracks || [];
   sSel.replaceChildren(
-    new Option('Off', '', false, !trackInfo.selectedSubtitleId && !localSubFile),
-    ...(localSubFile ? [new Option(localSubFile.name, 'local', false, true)] : []),
-    ...sList.map(t => new Option(t.title || t.language || `Sub ${t.id}`, t.id, false, !localSubFile && t.id === trackInfo.selectedSubtitleId)),
+    new Option('Off', '', false, !trackInfo.selectedSubtitleId && !localSubtitle?.enabled),
+    ...(localSubtitle ? [new Option(localSubtitle.name, 'local', false, localSubtitle.enabled)] : []),
+    ...sList.map(t => new Option(t.title || t.language || `Sub ${t.id}`, t.id, false, !localSubtitle?.enabled && t.id === trackInfo.selectedSubtitleId)),
   );
-  sSel.disabled = !sList.length && !localSubFile;
+  sSel.disabled = !sList.length && !localSubtitle;
 }
 
 $('quality').onchange = e => watchPlayer.setQuality(e.target.value, getTargetPos);
@@ -1056,10 +1063,7 @@ $('audio-track').onchange = e => {
   playerUI.render();
 };
 $('subtitle-track').onchange = e => {
-  const val = e.target.value;
-  if (val !== 'local' && localSubFile) { localSubFile = null; $('local-subtitle-clear').hidden = true; }
-  watchPlayer.setSubtitleTrack(val === 'local' ? null : (val || null), getTargetPos);
-  trackInfo.selectedSubtitleId = watchPlayer.getSubtitleId();
+  selectSubtitle(e.target.value);
   renderTrackControls();
   playerUI.render();
 };
@@ -1271,9 +1275,13 @@ function renderTransport() {
   $('timeline').disabled = !canPlay;
   $('player-mute').disabled = !hasMedia;
   $('player-volume').disabled = !hasMedia;
-  const canPiP = Boolean(window.documentPictureInPicture?.requestWindow || (document.pictureInPictureEnabled && !watchPlayer.surface.isUbuPlayer()));
-  $('pip').disabled = !hasMedia || !canPiP;
-  $('pip').setAttribute('aria-pressed', String(Boolean(pipWindow || document.pictureInPictureElement)));
+  const inPiP = Boolean(pipWindow || document.pictureInPictureElement);
+  const canPiP = Boolean(window.documentPictureInPicture?.requestWindow ||
+    (document.pictureInPictureEnabled && watchPlayer.surface.canRequestVideoPiP()));
+  $('pip').hidden = !canPiP && !inPiP;
+  $('pip').disabled = !inPiP && (!hasMedia || !canPiP);
+  $('pip').setAttribute('aria-pressed', String(inPiP));
+  $('pip').ariaLabel = inPiP ? 'Exit Picture-in-Picture' : 'Picture-in-Picture';
   $('theater').disabled = Boolean(pipWindow);
   $('fullscreen').disabled = Boolean(pipWindow);
   const timedOut = Boolean(st?.readiness?.timedOut);
@@ -1517,7 +1525,7 @@ const endingArtUrls = new Map();
 
 function stopEndingTicker() {
   if (endingTicker) {
-    cancelAnimationFrame(endingTicker);
+    stageEl.ownerDocument.defaultView.cancelAnimationFrame(endingTicker);
     endingTicker = null;
   }
 }
@@ -1777,9 +1785,9 @@ function renderEnding(st) {
       if (progressEl) {
         progressEl.style.strokeDashoffset = String(215.199 * (1 - fraction));
       }
-      endingTicker = requestAnimationFrame(updateCountdown);
+      endingTicker = stageEl.ownerDocument.defaultView.requestAnimationFrame(updateCountdown);
     };
-    if (!endingTicker) endingTicker = requestAnimationFrame(updateCountdown);
+    if (!endingTicker) updateCountdown();
   } else {
     stopEndingTicker();
   }
@@ -1899,7 +1907,7 @@ function resetMedia() {
   watchPlayer.stop();
   resetLocalFileUI();
   trackInfo = {};
-  localSubFile = null;
+  localSubtitle = null;
   captions.setLocalSubtitle(null);
   $('local-subtitle-clear').hidden = true;
   renderTrackControls();
@@ -2035,7 +2043,7 @@ $('room-playback').onclick = () => {
 
 function teardownRoom({ renderOutside = true } = {}) {
   document.querySelectorAll('.room-tools-menu:popover-open').forEach(panel => panel.hidePopover());
-  if (pipWindow) { try { pipWindow.close(); } catch {} pipWindow = null; }
+  if (pipWindow) closeDocumentPiP();
   stopEndingTicker();
   endingArtController?.abort();
   const backdrop = $('ending-backdrop');
@@ -2193,11 +2201,15 @@ const timeline = $('timeline');
 const tooltip = $('timeline-tooltip');
 function endScrub() {
   scrubbing = false;
+  const win = timeline.ownerDocument.defaultView;
+  win.removeEventListener('pointerup', endScrub);
+  win.removeEventListener('pointercancel', endScrub);
 }
 timeline.addEventListener('pointerdown', () => {
   scrubbing = true;
-  window.addEventListener('pointerup', endScrub, { once: true });
-  window.addEventListener('pointercancel', endScrub, { once: true });
+  const win = timeline.ownerDocument.defaultView;
+  win.addEventListener('pointerup', endScrub);
+  win.addEventListener('pointercancel', endScrub);
 });
 timeline.addEventListener('pointerup', endScrub);
 timeline.addEventListener('pointercancel', endScrub);
@@ -2227,7 +2239,6 @@ timeline.addEventListener('pointermove', e => {
 timeline.addEventListener('pointerleave', () => { tooltip.hidden = true; });
 
 // Desktop video surface click-to-toggle, double-click fullscreen, and idle mouse chrome auto-hide
-const stageEl = $('stage');
 let lastStagePointer = 'mouse';
 let stageClickTimer = null;
 let desktopIdleTimer = null;
@@ -2301,43 +2312,83 @@ window.addEventListener('uburoom-theme', () => {
   if (pipWindow) pipWindow.document.documentElement.dataset.theme = document.documentElement.dataset.theme;
 });
 
+// Move the live stage synchronously. A delayed pagehide must never move a new
+// room's stage or leave teardown trying to find the controls in a closed window.
+function moveStage(win) {
+  const previous = pipWindow;
+  previous?.document.removeEventListener('keydown', handleStageKeydown);
+  playerUI.reset();
+  endScrub();
+  tooltip.hidden = true;
+  clearTimeout(stageClickTimer);
+  clearTimeout(desktopIdleTimer);
+  stageEl.classList.remove('mouse-idle');
+  stopEndingTicker();
+  if (transferFrame !== undefined) {
+    stageEl.ownerDocument.defaultView.cancelAnimationFrame(transferFrame);
+    transferFrame = undefined;
+  }
+
+  const placeholder = $('pip-placeholder');
+  pipWindow = win;
+  placeholder.hidden = !win;
+  if (win) {
+    win.document.body.append(stageEl);
+    win.document.addEventListener('keydown', handleStageKeydown);
+  } else {
+    placeholder.before(stageEl);
+  }
+  roomClient?.observePlayerVisibility();
+  renderTransport();
+  renderEnding(roomClient?.getState());
+  renderTransferSurfaces();
+  playerUI.render();
+  if (win || document.activeElement === document.body || document.activeElement === $('pip-return')) {
+    stageEl.focus({ preventScroll: true });
+  }
+}
+
+function closeDocumentPiP() {
+  const win = pipWindow;
+  if (!win) return;
+  moveStage(null);
+  uburoomPlayerUI.closePictureInPicture(win);
+}
+
 async function togglePiP() {
-  if (pipWindow) { pipWindow.close(); return; }
-  if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return; }
-  if (window.documentPictureInPicture?.requestWindow) {
-    const stage = $('stage');
-    const holder = $('viewing-section');
+  if (pipWindow) return closeDocumentPiP();
+  if (pipOpening) return;
+  const { signal } = roomWork;
+  pipOpening = true;
+  try {
+    if (document.pictureInPictureElement) return await document.exitPictureInPicture();
+    if (!window.documentPictureInPicture?.requestWindow) return await $('video').requestPictureInPicture();
     const win = await window.documentPictureInPicture.requestWindow({ width: 560, height: 315 });
+    if (win.closed || signal.aborted || !roomClient?.getState()?.media) {
+      win.close();
+      return;
+    }
+    win.addEventListener('pagehide', () => {
+      if (pipWindow === win) moveStage(null);
+    }, { once: true });
     for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
       win.document.head.append(link.cloneNode(true));
     }
+    win.document.title = document.title;
     win.document.documentElement.dataset.theme = document.documentElement.dataset.theme;
-    win.document.body.style.margin = '0';
-    win.document.body.style.background = '#000';
+    win.document.body.className = 'pip-window';
     win.document.body.append($('icon-sprite').cloneNode(true));
-    const ph = $('pip-placeholder');
-    ph.hidden = false;
-    holder.append(ph);
-    win.document.body.append(stage);
-    win.document.addEventListener('keydown', handleStageKeydown);
-    pipWindow = win;
-    win.addEventListener('pagehide', () => {
-      win.document.removeEventListener('keydown', handleStageKeydown);
-      holder.prepend(stage);
-      stage.append(ph);
-      ph.hidden = true;
-      pipWindow = null;
-      renderTransport();
-      playerUI.render();
-    }, { once: true });
-    renderTransport();
-    playerUI.render();
-  } else if (document.pictureInPictureEnabled && !watchPlayer.surface.isUbuPlayer()) {
-    await $('video').requestPictureInPicture();
+    moveStage(win);
+  } catch {
+    if (!signal.aborted) showRoomStatus('Could not change Picture-in-Picture. Check your browser settings and try again.');
+  } finally {
+    pipOpening = false;
   }
 }
-$('pip').onclick = () => void togglePiP().catch(() => {});
-$('pip-return').onclick = () => pipWindow?.close();
+$('pip').onclick = () => void togglePiP();
+$('pip-return').onclick = closeDocumentPiP;
+watchPlayer.surface.addEventListener('enterpictureinpicture', renderTransport);
+watchPlayer.surface.addEventListener('leavepictureinpicture', renderTransport);
 
 // Buttons & header actions
 export async function startSignIn(preOpenedPopup) {
@@ -2663,12 +2714,13 @@ $('previous').onclick = () => roomClient?.sendCommand('media.seek.absolute', { s
 $('seek-back').onclick = () => seekRelative(-15);
 $('seek-forward').onclick = () => seekRelative(15);
 $('next').onclick = () => roomClient?.sendCommand('media.next');
-$('player-mute').onclick = () => {
+function toggleMute() {
   prefs.muted = !prefs.muted;
   savePrefs();
   watchPlayer.setVolume(prefs.volume / 100, prefs.muted);
   renderTransport();
-};
+}
+$('player-mute').onclick = toggleMute;
 $('player-volume').oninput = e => {
   prefs.volume = Number(e.target.value);
   prefs.muted = prefs.volume === 0;
@@ -2693,14 +2745,20 @@ document.addEventListener('fullscreenchange', () => {
 
 // Keyboard shortcuts matching uburoom (active in both main document and Document PiP)
 function handleStageKeydown(e) {
-  if (!currentRoomId || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!currentRoomId || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === '?' && shortcutHelp(e, {
     playback: canControlPlayer(), alternatePlayback: true,
+    pip: !$('pip').disabled,
     search: Boolean(auth.user && !fileSession(roomClient?.getState())),
   })) return;
-  if ((!auth.user || roomClient?.getState()?.media?.fileId) && !watchPlayer.getLocalFile()) return;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.target?.isContentEditable) return;
-  if (document.querySelector('dialog[open], :popover-open') || pipWindow?.document?.querySelector('dialog[open], :popover-open')) return;
+  if (e.currentTarget.querySelector('dialog[open], :popover-open')) return;
+  if ((e.key === 'p' || e.key === 'P') && !e.repeat && !$('pip').disabled) {
+    e.preventDefault();
+    $('pip').click();
+    return;
+  }
+  if ((!auth.user || roomClient?.getState()?.media?.fileId) && !watchPlayer.getLocalFile()) return;
   if (e.key === ' ' && e.target?.closest?.('button, summary, a[href], [role="tab"], [role="switch"]')) return;
   if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target?.closest?.('[role="tablist"], .watch-segmented')) return;
   if (e.key === ' ' || e.key === 'k' || e.key === 'K') { e.preventDefault(); togglePlay(); }
@@ -2708,7 +2766,7 @@ function handleStageKeydown(e) {
   else if (e.key === 'ArrowRight') { e.preventDefault(); $('seek-forward').click(); }
   else if (e.key === 'j' || e.key === 'J') { e.preventDefault(); seekRelative(-10); }
   else if (e.key === 'l' || e.key === 'L') { e.preventDefault(); seekRelative(10); }
-  else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); $('player-mute').click(); }
+  else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); if (!$('player-mute').disabled) toggleMute(); }
   else if (e.key === 'f' || e.key === 'F') { if (!pipWindow) { e.preventDefault(); $('fullscreen').click(); } }
   else if (e.key === 't' || e.key === 'T') { if (!pipWindow) { e.preventDefault(); $('theater').click(); } }
   else if (e.key === 'c' || e.key === 'C') { if (!$('captions-toggle').disabled) { e.preventDefault(); $('captions-toggle').click(); } }

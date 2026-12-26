@@ -1348,7 +1348,7 @@ test('WN-09 & WN-12: WatchPlayer deduplicates HLS part stream PUTs and restores 
   assert.equal(putUrls.length, 2);
 });
 
-test('WN-01 & WN-10: boot.js opens popup synchronously before async import and app.js wires stage scrub/click/PiP guards', async t => {
+test('WN-01 & WN-10: boot.js opens popup synchronously before async import and app.js wires stage click guards', async t => {
   const events = [];
   const fakePopup = { closed: false, close() { events.push('popup.close'); } };
   const signinBtn = { disabled: false, onclick: null };
@@ -1419,11 +1419,8 @@ test('WN-01 & WN-10: boot.js opens popup synchronously before async import and a
   assert.equal(signinBtn.disabled, false);
 
   const appSrc = readFileSync('dist/public/app.js', 'utf8');
-  assert.match(appSrc, /window\.addEventListener\('pointerup',\s*endScrub,\s*\{\s*once:\s*true\s*\}\)/);
-  assert.match(appSrc, /window\.addEventListener\('pointercancel',\s*endScrub,\s*\{\s*once:\s*true\s*\}\)/);
   assert.match(appSrc, /stageEl\.addEventListener\('dblclick'/);
   assert.match(appSrc, /stageEl\.classList\.add\('mouse-idle'\)/);
-  assert.match(appSrc, /win\.document\.addEventListener\('keydown',\s*handleStageKeydown\)/);
 });
 
 test('direct.js: stop sharing resists failed stop/stale snapshots, clearFileCache does not re-download, and disconnectFile stays per-file', async t => {
