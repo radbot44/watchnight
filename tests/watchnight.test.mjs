@@ -1191,7 +1191,7 @@ test('WN-04 & WN-11: createRoomClient withholds readiness until player aligns to
 
 // Deliver socket events in a controlled order so a queued clock reply, frame
 // and new socket snapshot cannot race the test's assertions.
-async function visibilityClient(t) {
+async function visibilityClient(t, lookupNextEpisode) {
   const { createRoomClient } = await import('../dist/public/room.js');
   const sockets = [];
   class Socket extends EventTarget {
@@ -1231,7 +1231,7 @@ async function visibilityClient(t) {
     cancelFrame(callback) { frames.delete(callback); },
   });
   const client = createRoomClient({
-    roomId: 'test', displayName: 'Viewer', origin: base, watchPlayer: { surface }, WebSocketImpl: Socket,
+    roomId: 'test', displayName: 'Viewer', origin: base, watchPlayer: { surface }, WebSocketImpl: Socket, lookupNextEpisode,
     identity: { viewerSecret: 'viewer-secret', viewerId: crypto.randomUUID() },
   });
   t.after(() => client.close());
@@ -1321,6 +1321,90 @@ test('createRoomClient waits for a reconnect snapshot before resuming or reporti
   assert.equal(sockets.length, 2);
 });
 
+test('a denial while disconnected rejoins as a spectator only for that occurrence', async t => {
+  const { client, socket, sockets, state } = await visibilityClient(t);
+  socket.close();
+  client.markStreamUnavailable();
+  client.reconnect();
+  const next = sockets[1];
+  next.open();
+  assert.deepEqual(next.messages('stream'), []);
+  next.receive(state);
+  next.receive(state);
+  assert.deepEqual(next.messages('stream'), [{ type: 'stream', mediaVersion: 'v1', available: false }]);
+  assert.deepEqual(next.messages('ready'), []);
+
+  client.reconnect();
+  const changed = sockets[2];
+  changed.open();
+  changed.receive({ ...state, mediaVersion: 'v2', readinessVersion: 'r2', state: { ...state.state, paused: true } });
+  assert.deepEqual(changed.messages('stream'), [], 'a new title is still preparing');
+  client.markMediaLoaded('v1');
+  assert.deepEqual(changed.messages('stream'), []);
+  client.markMediaLoaded('v2');
+  await Promise.resolve();
+  assert.deepEqual(changed.messages('stream'), [{ type: 'stream', mediaVersion: 'v2', available: true }]);
+  assert.deepEqual(changed.messages('ready'), [{ type: 'ready', mediaVersion: 'v2', readinessVersion: 'r2', ready: true }]);
+});
+
+test('offline EOF reuses the sync end bounds without reporting a truncated copy, seek or replay', async t => {
+  for (const scenario of ['finish', 'truncated', 'seek', 'replay', 'earlier']) {
+    const { client, socket, sockets, state, player } = await visibilityClient(t);
+    socket.close();
+    const duration = scenario === 'truncated' ? 110 : 119;
+    Object.assign(player, { duration, currentTime: duration, paused: true, ended: true });
+    client.notifyEnded();
+    client.reconnect();
+    const next = sockets[1];
+    next.open();
+    const snapshot = {
+      ...state,
+      mediaVersion: scenario === 'replay' ? 'v2' : 'v1',
+      readinessVersion: scenario === 'seek' ? 'r2' : 'r1',
+      state: { ...state.state, position: scenario === 'earlier' ? 118 : 120 },
+    };
+    next.receive(snapshot);
+    next.receive(snapshot);
+    assert.deepEqual(next.messages('ended'), scenario === 'finish' ? [
+      { type: 'ended', mediaVersion: 'v1', readinessVersion: 'r1' },
+    ] : [], scenario);
+    client.close();
+  }
+});
+
+test('episode completion precedes discovery and its late offer survives only the matching end', async t => {
+  for (const transition of ['finish', 'replay', 'seek', 'edit', 'disconnect']) {
+    const pending = Promise.withResolvers();
+    let lookup;
+    const { client, socket, state, player } = await visibilityClient(t, (_, signal) => {
+      lookup = signal;
+      return pending.promise;
+    });
+    const media = { ...state.media, type: 'episode' };
+    const playing = { ...state, media, queueSummary: { queueRevision: 4 } };
+    socket.receive(playing);
+    Object.assign(player, { currentTime: 120, ended: true, paused: true });
+    client.notifyEnded();
+    client.notifyEnded();
+    assert.deepEqual(socket.messages('ended'), [{ type: 'ended', mediaVersion: 'v1', readinessVersion: 'r1' }]);
+    if (transition === 'seek') socket.receive({ ...playing, readinessVersion: 'r2' });
+    else if (transition === 'edit') socket.receive({ ...playing, queueSummary: { queueRevision: 5 } });
+    else if (transition === 'disconnect') socket.close();
+    else {
+      socket.receive({ ...state, media: null, mediaVersion: 'empty', ending: { state: 'finished' }, queueSummary: { queueRevision: 5 } });
+      if (transition === 'replay') socket.receive({ ...state, media, mediaVersion: 'replay', queueSummary: { queueRevision: 6 } });
+    }
+    assert.equal(lookup.aborted, transition !== 'finish', transition);
+    const nextEpisode = { ...item(2), type: 'episode' };
+    pending.resolve(nextEpisode);
+    await Promise.resolve();
+    assert.deepEqual(socket.messages('nextEpisode'), transition !== 'finish' ? [] : [
+      { type: 'nextEpisode', mediaVersion: 'v1', queueRevision: 4, nextEpisode },
+    ]);
+    client.close();
+  }
+});
+
 test('WN-05: readinessTimedOut extends wait when 0 viewers are ready and starts when at least 1 viewer is ready', async t => {
   const [roomWaitId, roomStartId] = await Promise.all([createRoom(), createRoom()]);
   const waitHost = await join(t, roomWaitId, undefined, base, 'WaitHost');
@@ -1360,6 +1444,32 @@ test('WN-05: readinessTimedOut extends wait when 0 viewers are ready and starts 
   assert.equal(slowGuest.state.state.paused, false);
 });
 
+test('a late episode offer enriches one completed occurrence without ending a replay', async t => {
+  const peer = await join(t, await createRoom());
+  const episode = { ...item(1), type: 'episode', durationMs: 2000 };
+  assert.ok((await peer.command('queue.add', { item: episode })).ok);
+  const { mediaVersion, readinessVersion, queueSummary } = peer.state;
+  const started = peer.receive(m => m.type === 'state' && m.state?.paused === false);
+  peer.send({ type: 'ready', mediaVersion, readinessVersion, ready: true });
+  await started;
+  const finished = peer.receive(m => m.type === 'state' && m.ending?.state === 'finished');
+  peer.send({ type: 'ended', mediaVersion, readinessVersion });
+  const { ending } = await finished;
+  const next = { type: 'nextEpisode', mediaVersion, nextEpisode: { ...item(2), type: 'episode' } };
+  const { queueRevision } = queueSummary;
+  peer.send({ ...next, queueRevision: queueRevision - 1 });
+  await peer.command('queue.list');
+  assert.equal(peer.state.ending.state, 'finished');
+  const offered = peer.receive(m => m.type === 'state' && m.ending?.state === 'offer');
+  peer.send({ ...next, queueRevision });
+  assert.equal((await offered).ending.next.ratingKey, '2');
+  assert.ok((await peer.command('queue.history.replay', { entryId: ending.completed.id })).ok);
+  peer.send({ ...next, queueRevision });
+  await peer.command('queue.list');
+  assert.equal(peer.state.ending, null);
+  assert.equal(peer.state.media.ratingKey, '1');
+});
+
 test('WN-06: near-EOF ended notification within 15s of metadata duration completes via deferred server timer', async t => {
   const peer = await join(t, await createRoom());
   assert.ok((await peer.command('queue.add', {
@@ -1385,10 +1495,12 @@ test('WN-06: near-EOF ended notification within 15s of metadata duration complet
   });
   await resumed;
 
-  // Player hits container EOF slightly early and fires ended once with nextEpisode offer.
+  // The lookup returns while the server is waiting to confirm a slightly early EOF.
+  peer.send({ type: 'ended', mediaVersion: peer.state.mediaVersion, readinessVersion: peer.state.readinessVersion });
   peer.send({
-    type: 'ended',
+    type: 'nextEpisode',
     mediaVersion: peer.state.mediaVersion,
+    queueRevision: peer.state.queueSummary.queueRevision,
     nextEpisode: { ratingKey: '2', title: 'Ep 2', type: 'episode', durationMs: 20000, originMachineId: 'one' },
   });
   // Still playing immediately at t=1.0s...
@@ -1665,6 +1777,7 @@ test('direct.js: stop sharing resists failed stop/stale snapshots, clearFileCach
     const commands = [];
     let failStopCount = 1;
     let resolvePendingShare = null;
+    let rejectPendingShare;
     let currentState = {
       roomId: 'room-stop',
       revision: 1,
@@ -1691,8 +1804,9 @@ test('direct.js: stop sharing resists failed stop/stale snapshots, clearFileCach
             return { ok: true };
           }
           if (action === 'file.share') {
-            return await new Promise(resolve => {
+            return await new Promise((resolve, reject) => {
               resolvePendingShare = (shareId = 's-late') => resolve({ ok: true, shareId });
+              rejectPendingShare = reject;
             });
           }
           return { ok: true };
@@ -1762,7 +1876,26 @@ test('direct.js: stop sharing resists failed stop/stale snapshots, clearFileCach
     for (let i = 0; !resolvePendingShare && i < 100; i++) await new Promise(r => setTimeout(r, 5));
     assert.ok(resolvePendingShare);
     assert.equal(commands.filter(c => c.action === 'file.share' && c.args.originKey === signer.originKey).length, 1);
+    assert.equal(commands.findLast(c => c.action === 'file.share').args.shareId, 's2');
+
+    // Losing a second connection before an acknowledgement must not lose the grant.
+    direct.onConnectionLost();
+    rejectPendingShare(new Error('Connection lost.'));
+    await new Promise(resolve => setImmediate(resolve));
+    currentState = { ...currentState, revision: 5, you: { ...currentState.you, peerId: 'peer-rejoined-again' } };
+    resolvePendingShare = null;
+    direct.update(currentState);
+    for (let i = 0; !resolvePendingShare && i < 100; i++) await new Promise(r => setTimeout(r, 5));
+    assert.ok(resolvePendingShare);
+    assert.equal(commands.findLast(c => c.action === 'file.share').args.shareId, 's2');
     resolvePendingShare('s2');
+    await new Promise(resolve => setImmediate(resolve));
+    direct.receive({ type: 'file.revoked', fileId: 'f1', shareId: 's2' });
+    currentState = { ...currentState, revision: 6, directShares: [] };
+    direct.update(currentState);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(commands.filter(c => c.action === 'file.share' && c.args.originKey === signer.originKey).length, 2,
+      'a missing grant is not permission to start another share');
   }
 
   // --- 2 & 4. Receiver clearFileCache does not re-download, and disconnectFile stays scoped to one file ---
@@ -2489,7 +2622,8 @@ test('Phase 2.4: room-scoped swarm grants enable same-room peer signaling, survi
 
   // Original sender reconnects and reclaims the same shareId with the same originKey!
   const originBack = await join(t, id, origin.identity, base, 'Origin');
-  const reclaimed = await originBack.command('file.share', { fileId: added.fileId, size: 10_000_000, originKey: signer.originKey });
+  const reclaim = { fileId: added.fileId, shareId: added.shareId, size: 10_000_000, originKey: signer.originKey };
+  const reclaimed = await originBack.command('file.share', reclaim);
   assert.ok(reclaimed.ok && reclaimed.resumed === true && reclaimed.shareId === added.shareId);
   assert.equal(originBack.state.direct.originOnline, true);
   assert.equal(originBack.state.direct.source, originBack.state.you.peerId);
@@ -2503,6 +2637,7 @@ test('Phase 2.4: room-scoped swarm grants enable same-room peer signaling, survi
   assert.ok((await originBack.command('file.stop', { shareId: added.shareId })).ok);
   await Promise.all([aliceRevoked, bobRevoked]);
   assert.equal(originBack.state.direct, null);
+  assert.equal((await originBack.command('file.share', reclaim)).status, 409, 'a delayed reconnect cannot resurrect a grant');
   assert.equal((await aliceReplaced.command('file.signal', { to: bob.state.you.peerId, shareId: added.shareId, pair: crypto.randomUUID(), kind: 'offer', sdp })).status, 409);
 
   // Kicking a participant immediately closes signaling to/from them.

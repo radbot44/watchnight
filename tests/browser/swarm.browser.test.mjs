@@ -15,7 +15,7 @@ import {
   waitTime,
 } from '../helpers/browser-harness.mjs';
 import { startLocalStunServer } from '../helpers/local-stun.mjs';
-import { joinViewer, plexSkip, plexWidths, startPlexPair } from '../helpers/plex-fixture.mjs';
+import { joinViewer, plexSkip, plexWidths, shortSoundtrack, startPlexPair } from '../helpers/plex-fixture.mjs';
 
 const fixtures = resolveMediaFixtures();
 const SKIP_REASON = !fixtures.small
@@ -785,6 +785,14 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.waitForSelector('#room-invite');
     assert.ok(await page.isHidden('#share-invite'));
     assert.equal(await page.innerText('#copy-invite'), 'Copy invite link');
+    // Clipboard permission can be denied even on a desktop secure origin.
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+    });
+    await page.click('#copy-invite');
+    await page.waitForSelector('#room-share-dialog[open]');
+    await page.waitForFunction(() => document.querySelector('#room-share-url-input').value === location.host + location.pathname);
+    await page.click('#room-share-dismiss');
     await page.setViewportSize({ width: 320, height: 568 });
     await page.waitForSelector('#room-invite', { state: 'hidden' });
     await page.click('#section-tab-queue');
@@ -1188,6 +1196,41 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.locator('.queue-entry').filter({ hasText: 'Confirmed' }).waitFor();
     assert.equal(await page.locator('.queue-entry').count(), 1);
     assert.equal(await page.innerText('#title'), 'First');
+  });
+
+  test(engine + ' presents the final picture and ends once when audio ends early', {
+    skip: plexSkip, timeout: 45_000,
+  }, async t => {
+    const { ctx, page } = await openContext(engine === 'Chromium' ? chrom : ff);
+    t.after(() => ctx.close());
+    await page.addInitScript(() => {
+      window.ends = [];
+      let frameTime = -1;
+      window.Worker = class extends Worker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener('message', ({ data }) => {
+            if (data.type === 'framePresented') frameTime = data.mediaTime;
+          });
+        }
+      };
+      window.WebSocket = class extends WebSocket {
+        send(data) {
+          if (JSON.parse(data).type === 'ended') window.ends.push(frameTime);
+          return super.send(data);
+        }
+      };
+    });
+    await page.goto(server.origin);
+    await page.click('#file-start');
+    await page.waitForSelector('#file-dialog[open]');
+    await addFileInDialog(page, shortSoundtrack(), 'Short soundtrack', { share: false });
+    await page.waitForSelector('.wn-ready-dot.is-ready', { state: 'attached' });
+    await page.click('#join-playback.wn-first-play');
+    await page.waitForSelector('#ending-watch-again:not([hidden])', { timeout: 12_000 });
+    const ends = await page.evaluate(() => window.ends);
+    assert.equal(ends.length, 1);
+    assert.ok(Math.abs(ends[0] - 95 / 24) < 0.001, 'the last B-frame was presented before the room finished');
   });
 
   test(engine + ' creates a file room and opens audio settings during playback', {

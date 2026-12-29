@@ -383,21 +383,22 @@ export class RoomDurableObject extends DurableObject {
   }
 
   armPendingEof(endedVersion, remainingUntilGateSec, offeredMedia) {
-    if (this.pendingEof?.version === endedVersion) {
+    const { readinessVersion, queueRevision } = this.room;
+    if (this.pendingEof?.version === endedVersion && this.pendingEof.readinessVersion === readinessVersion) {
       if (offeredMedia && !this.pendingEof.offered) this.pendingEof.offered = offeredMedia;
       return;
     }
     this.clearPendingEof();
-    const entry = { version: endedVersion, offered: offeredMedia || null };
+    const entry = { version: endedVersion, readinessVersion, queueRevision, offered: offeredMedia || null };
     this.pendingEof = entry;
     const delayMs = Math.max(25, Math.ceil(remainingUntilGateSec * 1000) + 25);
     this.eofTimer = setTimeout(() => {
       if (this.pendingEof !== entry || !this.room || this.room.closed) return;
       this.eofTimer = null;
-      const offer = entry.offered;
       this.pendingEof = null;
       void this.changeQueue(room => {
-        this.completeMediaInStep(room, endedVersion, offer);
+        if (room.readinessVersion !== readinessVersion) return;
+        this.completeMediaInStep(room, endedVersion, room.queueRevision === queueRevision ? entry.offered : null);
       }).catch(() => this.reportSaveFailure());
     }, delayMs);
   }
@@ -946,8 +947,10 @@ export class RoomDurableObject extends DurableObject {
         return;
       }
 
-      if (msg.type === 'ended') {
+      if (msg.type === 'ended' || msg.type === 'nextEpisode') {
+        const lateOffer = msg.type === 'nextEpisode';
         const offered = msg.nextEpisode ? sanitizeMedia(msg.nextEpisode, actor.name) : null;
+        if (lateOffer && (!offered || !Number.isSafeInteger(msg.queueRevision))) return;
         await this.changeQueue(room => {
           if (
             !room.media &&
@@ -955,6 +958,7 @@ export class RoomDurableObject extends DurableObject {
             room.ending?.state === 'finished' &&
             msg.mediaVersion &&
             msg.mediaVersion === room.lastEndedVersion &&
+            (!lateOffer || room.queueRevision === msg.queueRevision + 1) &&
             offered
           ) {
             room.ending = {
@@ -967,6 +971,15 @@ export class RoomDurableObject extends DurableObject {
             return;
           }
           if (!room.media || room.mediaVersion !== msg.mediaVersion || room.state.paused) return;
+          if (lateOffer) {
+            // A lookup can finish before the early-EOF timer. It can enrich
+            // the pending result, but can never initiate a completion.
+            const pending = this.pendingEof;
+            if (pending?.version === msg.mediaVersion && pending.queueRevision === msg.queueRevision &&
+                pending.readinessVersion === room.readinessVersion && !pending.offered) pending.offered = offered;
+            return;
+          }
+          if (msg.readinessVersion && msg.readinessVersion !== room.readinessVersion) return;
           const dur = room.media.duration || 0;
           const pos = timelinePosition(room, this.clock.now());
           if (pos >= dur - EOF_IMMEDIATE_MARGIN_SEC) {
@@ -1052,6 +1065,13 @@ export class RoomDurableObject extends DurableObject {
             this.pruneShares();
             const existing = this.shares.get(targetFileId);
             const size = validFileSize(args.size) ? args.size : undefined;
+            // Reconnecting a sender cannot resurrect a revoked grant or
+            // replace another viewer's share during a concurrent Stop.
+            if (args.shareId && (existing?.id !== args.shareId || !rawOriginKey ||
+                existing.originKey !== rawOriginKey || existing.size !== size)) {
+              replyErr('Share unavailable.', 409);
+              return;
+            }
             if (existing) {
               // If the original sender unexpectedly dropped and is reclaiming the same verified
               // share session (matching originKey + size), restore originOnline without breaking

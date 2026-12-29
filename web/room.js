@@ -24,7 +24,7 @@ function getIdentity(overrides) {
 }
 
 export function createRoomClient({
-  roomId, displayName, guest = false, watchPlayer, getSyncCorrectionMode, getContributing,
+  roomId, displayName, guest = false, watchPlayer, getSyncCorrectionMode, getContributing, lookupNextEpisode,
   onState, onMediaChange, onAutoplayBlocked, onError, onExit, onConnection, onDirect, onHeartbeat,
   origin, identity, WebSocketImpl = globalThis.WebSocket,
 }) {
@@ -38,6 +38,8 @@ export function createRoomClient({
   let state = null;
   let receivedAt = 0;
   let mediaLoadedVersion = null;
+  let unavailableVersion = null;
+  let endReport = null;
   let readyVersion = null;
   let lastReadinessReported = '';
   let autoplayBlocked = false;
@@ -198,6 +200,45 @@ export function createRoomClient({
   const connected = () => joined && ws?.readyState === WebSocketImpl.OPEN;
   const mediaReady = () => Boolean(state?.media && mediaLoadedVersion === state.mediaVersion && !playbackError);
 
+  function reportAvailability() {
+    if (!connected() || !state?.media) return;
+    const { mediaVersion } = state;
+    // A new source still preparing has no verdict. A confirmed spectator
+    // stays unavailable even when the denial arrived between connections.
+    if (unavailableVersion === mediaVersion || mediaReady()) {
+      send({ type: 'stream', mediaVersion, available: unavailableVersion !== mediaVersion });
+    }
+  }
+
+  function clearEndReport() {
+    endReport?.lookup?.abort();
+    endReport = null;
+  }
+
+  function notifyEnded() {
+    if (!connected() || endReport || !mediaReady() || state.state.paused || !playerAdapter.ended()) return;
+    const { media, mediaVersion, readinessVersion, queueSummary } = state;
+    endReport = { mediaVersion, readinessVersion, queueRevision: queueSummary?.queueRevision };
+    send({ type: 'ended', mediaVersion, readinessVersion });
+    if (lookupNextEpisode && !state.hasNext && media.type === 'episode') void offerNextEpisode(endReport, media);
+  }
+
+  async function offerNextEpisode(report, media) {
+    // Completion unloads the decoder immediately. Let this lookup outlive
+    // that reset, but never a replay, another queue edit or leaving the room.
+    report.lookup = new AbortController();
+    const timeout = setTimeout(() => report.lookup.abort(), 1500);
+    try {
+      const nextEpisode = await lookupNextEpisode(media, report.lookup.signal);
+      if (!nextEpisode || endReport !== report || report.lookup.signal.aborted || !connected()) return;
+      send({ type: 'nextEpisode', mediaVersion: report.mediaVersion, queueRevision: report.queueRevision, nextEpisode });
+    } catch {
+      // An optional suggestion cannot block completion.
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   function reportReadiness() {
     if (!connected() || !mediaReady() || !state.readinessVersion) return Promise.resolve();
     const key = `${state.mediaVersion}:${state.readinessVersion}`;
@@ -280,6 +321,7 @@ export function createRoomClient({
   function close(reason = 'Left room.') {
     if (closed) return;
     closed = true;
+    clearEndReport();
     clearTimeout(reconnectTimer);
     clearInterval(clockTimer);
     stopFrameSampling('reset');
@@ -400,12 +442,22 @@ export function createRoomClient({
         }
         const prevMediaVersion = state?.mediaVersion;
         const prevReadiness = state?.readinessVersion;
+        const rejoined = !joined && prevMediaVersion === msg.mediaVersion;
+        const resumed = state?.state?.paused && !msg.state.paused;
         // Joining clears the server's Ready flag even if this tab kept its
         // decoder running. Wait for this socket's snapshot to check alignment.
         joined = true;
         sync.transition(msg);
         state = msg;
         receivedAt = performance.now();
+        if (endReport) {
+          const same = msg.mediaVersion === endReport.mediaVersion && msg.readinessVersion === endReport.readinessVersion &&
+            !msg.state.paused;
+          const completed = !msg.media && msg.ending?.state === 'finished' &&
+            msg.queueSummary?.queueRevision === endReport.queueRevision + 1;
+          if (!same && !completed) clearEndReport();
+          else if (same && msg.queueSummary?.queueRevision !== endReport.queueRevision) endReport.lookup?.abort();
+        }
         if (prevReadiness && prevReadiness !== msg.readinessVersion) {
           lastReadinessReported = '';
           readyVersion = null;
@@ -413,7 +465,7 @@ export function createRoomClient({
         }
         onState?.(state);
         if (prevMediaVersion !== msg.mediaVersion) {
-          mediaLoadedVersion = null;
+          mediaLoadedVersion = unavailableVersion = null;
           readyVersion = null;
           lastReadinessReported = '';
           playbackError = '';
@@ -422,6 +474,16 @@ export function createRoomClient({
           sync.reset();
           onMediaChange?.(msg.media, msg.mediaVersion);
         } else {
+          if (rejoined) reportAvailability();
+          // An end event during a disconnect or pause can still be current.
+          // Never replay one from before a shared seek or on a new title.
+          if ((rejoined || resumed) && prevReadiness === msg.readinessVersion &&
+              mediaReady() && playerAdapter.ended()) {
+            // Match the shared sync hold when the container ends just before the catalog duration.
+            const { duration } = Timing.nearEndBounds(msg.state.duration, playerAdapter.duration());
+            if (duration > 0 && playerAdapter.currentTime() >= duration - 0.5 &&
+                msg.state.position >= duration - 0.5) notifyEnded();
+          }
           void sync.synchronize().then(reportReadiness);
         }
       }
@@ -440,6 +502,7 @@ export function createRoomClient({
 
   function disconnected(reason) {
     joined = false;
+    clearEndReport();
     clearInterval(clockTimer);
     pendingPings.clear();
     rejectPendingCommands(reason);
@@ -520,30 +583,25 @@ export function createRoomClient({
         return;
       }
       mediaLoadedVersion = version;
+      unavailableVersion = null;
       playbackError = '';
-      send({ type: 'stream', mediaVersion: state.mediaVersion, available: true });
+      reportAvailability();
       void sync.synchronize().then(() => reportReadiness());
     },
     markStreamUnavailable(msg = '') {
       if (!state?.media) return;
+      clearEndReport();
       playbackError = msg;
-      if (mediaLoadedVersion === state.mediaVersion) {
+      if (connected() && mediaLoadedVersion === state.mediaVersion) {
         send({ type: 'ready', mediaVersion: state.mediaVersion, readinessVersion: state.readinessVersion, ready: false });
       }
       mediaLoadedVersion = readyVersion = null;
+      unavailableVersion = state.mediaVersion;
       lastReadinessReported = '';
-      send({ type: 'stream', mediaVersion: state.mediaVersion, available: false });
+      reportAvailability();
       if (msg) onError?.(msg);
     },
-    notifyEnded(nextEpisode = null, mediaVersion = state?.mediaVersion) {
-      if (mediaVersion) {
-        send({
-          type: 'ended',
-          mediaVersion,
-          ...(nextEpisode ? { nextEpisode } : {}),
-        });
-      }
-    },
+    notifyEnded,
     async resumeFromGesture() {
       watchPlayer.unlockAudio?.();
       autoplayBlocked = false;

@@ -245,11 +245,9 @@ const watchPlayer = createWatchPlayer({
       return;
     }
     if (unsupported) unsupportedDirectFile = { fileId: activeFileId, message: mediaError };
-    // Preserve the receiver's cache for recovery after a connection failure.
-    if (!wasDirect) {
-      void direct.stopSharingFile(activeFileId);
-      localCopies.delete(activeFileId);
-    }
+    // Only this decoder failed. Keep the sender's consented File available
+    // to other viewers and keep verified receiver bytes for local recovery.
+    if (!wasDirect && direct.getFileTransferInfo(activeFileId)?.role !== 'sender') localCopies.delete(activeFileId);
     watchPlayer.stop();
     resetLocalFileUI();
     renderTransport();
@@ -264,31 +262,7 @@ const watchPlayer = createWatchPlayer({
     renderTransport();
     playerUI.render();
   },
-  onEnded: () => {
-    const st = roomClient?.getState();
-    const endedVersion = st?.mediaVersion;
-    if (!st?.media || !endedVersion) return;
-    if (!st.hasNext && st.media.type === 'episode') {
-      const originServer = servers.find(s => s.machineId === st.media.originMachineId);
-      const server = originServer || activeResolved?.server;
-      if (server) {
-        const lookupMedia = originServer || !activeResolved?.meta?.ratingKey
-          ? st.media
-          : { ...st.media, originMachineId: server.machineId, ratingKey: String(activeResolved.meta.ratingKey) };
-        const client = roomClient;
-        const lookup = getNextEpisodeDescriptor(server, lookupMedia, auth.user?.name || 'Viewer', mediaWork.signal).catch(() => null);
-        const timeout = new Promise(resolve => setTimeout(() => resolve(null), 1500));
-        void Promise.race([lookup, timeout]).then(nextEp => {
-          const cur = roomClient?.getState();
-          if (client === roomClient && (!cur?.media || cur.mediaVersion === endedVersion)) {
-            roomClient.notifyEnded(nextEp, endedVersion);
-          }
-        });
-        return;
-      }
-    }
-    roomClient?.notifyEnded(null, endedVersion);
-  },
+  onEnded: () => roomClient?.notifyEnded(),
 });
 watchPlayer.setVolume(prefs.volume / 100, prefs.muted);
 
@@ -2110,6 +2084,15 @@ function enterRoom(roomId, { push = true, copy = null, autoReceive = false, cont
     watchPlayer,
     getSyncCorrectionMode: () => prefs.syncCorrection,
     getContributing: () => direct.getContributeConsent(),
+    lookupNextEpisode: (media, signal) => {
+      const originServer = servers.find(s => s.machineId === media.originMachineId);
+      const server = originServer || activeResolved?.server;
+      if (!server) return null;
+      const lookupMedia = originServer || !activeResolved?.meta?.ratingKey
+        ? media
+        : { ...media, originMachineId: server.machineId, ratingKey: String(activeResolved.meta.ratingKey) };
+      return getNextEpisodeDescriptor(server, lookupMedia, auth.user?.name || 'Viewer', signal);
+    },
     onDirect: direct.receive,
     onHeartbeat: direct.heartbeat,
     onState: state => {

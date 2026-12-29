@@ -15,6 +15,22 @@ let files;
 // the actual stream on screen independently of the selected menu entries.
 export const plexWidths = { retry: 384, german: 256 };
 
+// The final pictures require decoder flush and must survive three seconds without sound.
+export function shortSoundtrack() {
+  const dir = mkdtempSync(join(tmpdir(), 'watchnight-tail-'));
+  const name = 'Short soundtrack.mp4';
+  try {
+    execFileSync('ffmpeg', ['-nostdin', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=4',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-bf', '3', '-g', '24',
+      '-c:a', 'aac', '-movflags', '+faststart', name], { cwd: dir, timeout: 15000 });
+    return { name, mimeType: 'video/mp4', buffer: readFileSync(join(dir, name)) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function generateMedia() {
   const dir = mkdtempSync(join(tmpdir(), 'watchnight-plex-'));
   const run = (...args) => execFileSync('ffmpeg', ['-nostdin', '-loglevel', 'error', ...args], {

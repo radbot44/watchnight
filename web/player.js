@@ -311,6 +311,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
           readerFactory: signal => new DirectPlexRangeReader(resolved.directUrl, {
             direct: true,
             fileSize: Number(resolved.part.size) || 0,
+            duration: (Number(resolved.meta?.duration) || 0) / 1000,
             signal,
           }),
         };
