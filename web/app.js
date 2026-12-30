@@ -205,6 +205,7 @@ const receivingFile = { label: 'Direct from viewer', badge: 'P2P' };
 const cachedFile = { label: 'Cached copy', badge: 'CACHE' };
 let directSource = receivingFile;
 let localSubtitle = null;
+let subtitleChoice = 0;
 let mediaError = '';
 let unsupportedDirectFile = null;
 let scrubbing = false;
@@ -220,6 +221,11 @@ const watchPlayer = createWatchPlayer({
   getCaptions: () => captions,
   getPrefs: () => prefs,
   onTracks: info => {
+    if (info.selectedLocalSpec) {
+      const spec = info.selectedLocalSpec;
+      localSubtitle = { name: spec.fileName, spec };
+      $('local-subtitle-clear').hidden = false;
+    }
     trackInfo = { ...trackInfo, ...info };
     renderTrackControls();
     if ($('tracks-dialog').open) renderMediaInfo();
@@ -309,7 +315,7 @@ function buildPlayerUIState() {
       audio,
       subtitles,
       audioId: trackInfo.selectedAudioId || '',
-      subtitleId: localSubtitle?.enabled ? 'local' : (trackInfo.selectedSubtitleId || ''),
+      subtitleId: trackInfo.selectedSubtitleId || '',
       subtitleDelivery: trackInfo.subtitleDelivery || 'auto',
       subtitleOffset: captions.offset || 0,
     },
@@ -963,16 +969,10 @@ $('local-file-clear').onclick = () => {
 // Off hides the cues but keeps the file available to the captions toggle.
 // Only Clear or a media change should discard the viewer's chosen file.
 function selectSubtitle(id) {
-  const local = id === 'local' && localSubtitle;
-  if (localSubtitle) {
-    if (!local && localSubtitle.enabled) void captions.setLocalSubtitle(null);
-    localSubtitle.enabled = Boolean(local);
-  }
-  if (!local || trackInfo.selectedSubtitleId) {
-    watchPlayer.setSubtitleTrack(local || id === 'off' ? null : id || null, getTargetPos);
-    trackInfo.selectedSubtitleId = watchPlayer.getSubtitleId();
-  }
-  if (local?.spec) void captions.setLocalSubtitle(local.spec);
+  subtitleChoice++;
+  if (id === 'local' && !localSubtitle?.spec) return;
+  return watchPlayer.setSubtitleTrack(id === 'off' ? null : id || null, getTargetPos,
+    id === 'local' ? localSubtitle.spec : null);
 }
 
 $('local-subtitle-choose').onclick = () => $('local-subtitle-input').click();
@@ -980,25 +980,29 @@ $('local-subtitle-input').onchange = async e => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
-  const track = { name: file.name, enabled: true };
-  localSubtitle = track;
-  $('local-subtitle-clear').hidden = false;
+  const choice = ++subtitleChoice;
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
-  const key = `file:${file.name}:${file.size}`;
-  if (ext === 'ass' || ext === 'ssa' || ext === 'sup') {
-    const data = new Uint8Array(await file.arrayBuffer());
-    track.spec = { key, format: ext === 'sup' ? 'pgs' : 'ass', data, fileName: file.name };
-  } else {
-    const cues = parseSubtitleText(await file.text());
-    track.spec = { key, format: 'cues', cues };
+  const key = `file:${choice}`;
+  try {
+    let spec;
+    if (ext === 'ass' || ext === 'ssa' || ext === 'sup') {
+      const data = new Uint8Array(await file.arrayBuffer());
+      spec = { key, format: ext === 'sup' ? 'pgs' : 'ass', data, fileName: file.name };
+    } else {
+      const cues = parseSubtitleText(await file.text());
+      if (!cues.length) throw new Error('Empty subtitle file');
+      spec = { key, format: 'cues', cues, fileName: file.name };
+    }
+    if (choice !== subtitleChoice) return;
+    // onTracks publishes the new file only when its renderer has accepted it.
+    await watchPlayer.setSubtitleTrack('local', getTargetPos, spec);
+  } catch {
+    if (choice === subtitleChoice) showSwitchStatus('Could not read this subtitle file.', true);
   }
-  if (localSubtitle !== track || !track.enabled) return;
-  selectSubtitle('local');
-  renderTrackControls();
-  playerUI.render();
 };
 $('local-subtitle-clear').onclick = () => {
-  if (localSubtitle?.enabled) void captions.setLocalSubtitle(null);
+  subtitleChoice++;
+  watchPlayer.clearLocalSubtitle(getTargetPos);
   localSubtitle = null;
   $('local-subtitle-clear').hidden = true;
   renderTrackControls();
@@ -1022,9 +1026,9 @@ function renderTrackControls() {
   const sSel = $('subtitle-track');
   const sList = trackInfo.subtitleTracks || [];
   sSel.replaceChildren(
-    new Option('Off', '', false, !trackInfo.selectedSubtitleId && !localSubtitle?.enabled),
-    ...(localSubtitle ? [new Option(localSubtitle.name, 'local', false, localSubtitle.enabled)] : []),
-    ...sList.map(t => new Option(t.title || t.language || `Sub ${t.id}`, t.id, false, !localSubtitle?.enabled && t.id === trackInfo.selectedSubtitleId)),
+    new Option('Off', '', false, !trackInfo.selectedSubtitleId),
+    ...(localSubtitle ? [new Option(localSubtitle.name, 'local', false, trackInfo.selectedSubtitleId === 'local')] : []),
+    ...sList.map(t => new Option(t.title || t.language || `Sub ${t.id}`, t.id, false, t.id === trackInfo.selectedSubtitleId)),
   );
   sSel.disabled = !sList.length && !localSubtitle;
 }
@@ -1881,6 +1885,7 @@ function resetMedia() {
   watchPlayer.stop();
   resetLocalFileUI();
   trackInfo = {};
+  subtitleChoice++;
   localSubtitle = null;
   captions.setLocalSubtitle(null);
   $('local-subtitle-clear').hidden = true;

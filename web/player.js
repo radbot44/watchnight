@@ -1,6 +1,7 @@
 import { HttpRangeReader, UbuPlayer, warmUbuPlayerGpu } from '/ubuplayer.js';
 import { createMediaSurface } from '/media-surface.js';
-import { getClientId } from './plex.js';
+import { embeddedSubtitleOptions, parseSubtitleText } from '/watch-subtitles.js';
+import { confirmsBurn, embeddedSubtitleId, getClientId, readPlexSubtitle } from './plex.js';
 import { SUPPORTS_WEBCODECS } from './file-support.js';
 
 export const QUALITIES = [
@@ -171,11 +172,11 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   let active = null;
   let pending = null;
   let localFile = null;
-  let subtitleMode = 'auto';
+  let subtitleMode = getPrefs?.()?.subtitleMode === 'burn' ? 'burn' : 'auto';
   let volume = 1;
   let muted = false;
   let generation = 0;
-  let embeddedCueKey = '';
+  let captionRequest = null;
   let sharedAudioCtx = null;
   let gpuWarmed = false;
   const mutatedPartSubs = new Set();
@@ -190,16 +191,118 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     return sharedAudioCtx;
   }
 
-  function toUbuSubId(id) {
-    const current = active?.resolved;
-    if (!id || localFile || !current?.subtitleTracks?.length) return id || null;
-    const t = current.subtitleTracks.find(x => x.id === String(id));
-    return t && Number.isInteger(t.streamIndex) ? `local-s-${t.streamIndex}` : id;
+  function embeddedId(stream, id) {
+    const decoded = stream.meta?.subtitleTracks || [];
+    if (stream.file || !stream.resolved?.subtitleTracks?.length) {
+      return decoded.find(t => t.id === id && t.available !== false)?.id;
+    }
+    const track = stream.resolved.subtitleTracks.find(t => t.id === id);
+    return embeddedSubtitleId(track, decoded);
+  }
+
+  function cancelCaptionRequest() {
+    const request = captionRequest;
+    if (!request) return;
+    captionRequest = null;
+    request.controller.abort();
+    // Stop an unacknowledged worker selection before its delayed init can
+    // take over a different track. A failed fetch never touches the decoder.
+    if (request.changedDecoder) restoreEmbedded(request.stream);
+  }
+
+  function restoreEmbedded(stream) {
+    const id = stream.sidecar ? null : embeddedId(stream, stream.subtitleId);
+    void stream.ubu?.selectSubtitle(id || null);
+  }
+
+  function unavailable() {
+    onSwitch?.('These subtitles are unavailable. Choose another track.', { failed: true });
+  }
+
+  function cancelActivation(stream) {
+    if (!stream?.activating) return;
+    stream.activating.abort();
+    stream.activating = null;
+    if (stream.ubu?.selectedSubtitleId) void stream.ubu.selectSubtitle(null);
+  }
+
+  async function chooseCaption(id, getTarget, sidecar = null) {
+    const stream = active;
+    if (!stream) return;
+    const next = captionRequest?.next;
+    cancelCaptionRequest();
+    cancelActivation(pending);
+    const request = captionRequest = { id, stream, next, controller: new AbortController() };
+    const { signal } = request.controller;
+    const current = () => stream === active && request === captionRequest && !signal.aborted;
+    const captions = getCaptions();
+    try {
+      const plex = stream.file ? null : stream.resolved?.subtitleTracks;
+      const track = plex?.length && plex.find(t => t.id === id);
+      if (id && !sidecar && plex?.length && !track) throw new Error('No such track');
+      if (!sidecar && track?.external && subtitleMode !== 'burn') {
+        const { format, data } = await readPlexSubtitle(stream.resolved.server, track, signal);
+        if (!current()) return;
+        const key = `plex:${stream.generation}:${id}`;
+        if (format === 'cues') {
+          const cues = parseSubtitleText(new TextDecoder().decode(data));
+          if (!cues.length) throw new Error('No readable cues');
+          sidecar = { key, format, cues };
+        } else sidecar = { key, format, data };
+      }
+
+      // Baked-in pixels can change only through a new Plex decision. A
+      // browser overlay can instead follow a switch already in progress.
+      const destination = pending || stream;
+      const burn = id && !sidecar && !stream.file && (subtitleMode === 'burn' || destination.mode === 'hls');
+      if (stream.burnId || destination.burnId || burn || (pending && id && !sidecar)) {
+        captionRequest = null;
+        return switchPlex({ ...request.next?.change, subtitleId: id, sidecar }, getTarget);
+      }
+      if (sidecar || !id) {
+        if (!await captions.setLocalSubtitle(sidecar, signal, current)) throw new Error('Renderer refused');
+        if (!current()) return;
+        if (stream.ubu?.selectedSubtitleId) void stream.ubu.selectSubtitle(null);
+      } else {
+        const localId = embeddedId(stream, id);
+        if (!localId || !stream.ubu) throw new Error('No matching embedded track');
+        request.changedDecoder = true;
+        if (!await stream.ubu.selectSubtitle(localId)) throw new Error('Decoder refused');
+        if (!current()) return;
+      }
+      stream.subtitleId = id;
+      stream.sidecar = sidecar;
+      if (pending) {
+        pending.subtitleId = id;
+        pending.sidecar = sidecar;
+      }
+      publishTracks(stream);
+      if (!pending) onSwitch?.('');
+    } catch {
+      if (!current()) return;
+      if (request.changedDecoder) restoreEmbedded(stream);
+      unavailable();
+    } finally {
+      if (current()) {
+        captionRequest = null;
+        if (request.next) void switchPlex(request.next.change, request.next.getTarget);
+      }
+    }
   }
 
   function ready(stream) {
     if (stream !== active || stream.ready) return;
     stream.ready = true;
+    if (stream.awaitingCaption) {
+      stream.awaitingCaption = false;
+      if (stream.ubu || stream.sidecar) {
+        const requested = stream.subtitleId;
+        const sidecar = stream.sidecar;
+        stream.subtitleId = null;
+        stream.sidecar = null;
+        void chooseCaption(requested, stream.target, sidecar);
+      } else publishTracks(stream);
+    }
     onReady?.();
   }
 
@@ -220,12 +323,6 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     }
   }
 
-  function clearEmbeddedSubtitles() {
-    if (!embeddedCueKey) return;
-    embeddedCueKey = '';
-    getCaptions?.()?.setLocalSubtitle?.(null);
-  }
-
   function clearPreparation(stream) {
     clearInterval(stream.timer);
     clearTimeout(stream.deadline);
@@ -234,6 +331,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   function dispose(stream) {
     if (!stream) return;
     clearPreparation(stream);
+    cancelActivation(stream);
     stream.controller.abort();
     stopPlexTranscode(stream);
     stream.hls?.destroy();
@@ -260,10 +358,11 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   });
 
   function stop() {
+    cancelCaptionRequest();
     cancelSwitch();
     const previous = active;
     active = null;
-    clearEmbeddedSubtitles();
+    if (previous) void getCaptions?.()?.setLocalSubtitle(null);
     surface.detachUbuPlayer();
     dispose(previous);
   }
@@ -273,7 +372,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       cancelSwitch(true);
     } else if (active === stream) {
       if (stream.mode === 'ubuplayer' && !localFile && stream.resolved) {
-        void open(stream.resolved, { quality: '720p4', audioId: stream.audioId, subtitleId: stream.subtitleId,
+        void open(stream.resolved, { quality: '720p4', audioId: stream.audioId, subtitleId: stream.subtitleId, sidecar: stream.sidecar,
           getTarget: stream.target, startAt: stream.target() });
       } else {
         stream.failed = true;
@@ -293,17 +392,18 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       audioTracks: normalizeTracks(audio, 'audio'),
       subtitleTracks: normalizeTracks(subtitles, 'subtitle'),
       selectedAudioId: stream.ubu?.selectedAudioId || audioId || audio?.find(t => t.selected)?.id || audio?.[0]?.id || null,
-      selectedSubtitleId: subtitleId,
-      subtitleDelivery: mode === 'hls' && subtitleId ? 'burn' : 'none',
+      selectedSubtitleId: stream.awaitingCaption ? null : subtitleId,
+      selectedLocalSpec: subtitleId === 'local' && !stream.awaitingCaption ? stream.sidecar : null,
+      subtitleDelivery: !subtitleId || stream.awaitingCaption ? 'none'
+        : stream.sidecar ? 'sidecar' : stream.burnId ? 'burn' : 'embedded',
       meta,
     });
   }
 
   function startOriginal(stream) {
-    const { resolved, audioId, subtitleId, generation: gen, file } = stream;
+    const { resolved, audioId, generation: gen, file } = stream;
     const preparing = stream === pending;
     const prefs = getPrefs?.() || {};
-    const captions = getCaptions?.();
     const audioContext = getAudioContext();
     if (!gpuWarmed) { gpuWarmed = true; warmUbuPlayerGpu(); }
     const source = file
@@ -321,7 +421,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       volume,
       muted: preparing || muted,
       audioId,
-      subtitleId: preparing ? null : toUbuSubId(subtitleId),
+      subtitleId: null,
       ...(audioContext ? { audioContext } : {}),
       serverAudioIds: resolved?.audioTracks?.map(t => t.id) || [],
       targetHdr: wantHdrTarget(prefs.hdrMode),
@@ -336,39 +436,11 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         stream.meta = meta;
         publishTracks(stream);
       },
-      onSubtitleInit: msg => {
-        if (stream !== active || !msg?.format) return;
-        if (!['ass', 'pgs', 'vobsub'].includes(msg.format)) return;
-        embeddedCueKey = `emb:${gen}:${stream.subtitleId}:${msg.format}`;
-        void captions?.setLocalSubtitle?.({
-          key: embeddedCueKey,
-          format: msg.format,
-          data: msg.header ? new TextEncoder().encode(msg.header) : undefined,
-          fonts: msg.fonts || [],
-          pushStream: true,
-        });
-      },
-      onSubtitleReset: () => {
-        if (stream !== active) return;
-        if (embeddedCueKey.startsWith('cues:')) {
-          captions?.clearCues?.();
-        } else {
-          captions?.resetLocalRenderer?.();
-        }
-      },
-      onSubtitleCues: cues => {
-        if (stream !== active) return;
-        const key = `cues:${gen}:${stream.subtitleId}`;
-        if (embeddedCueKey !== key) {
-          embeddedCueKey = key;
-          void captions?.setLocalSubtitle?.({ key, format: 'cues', cues: cues || [] });
-        } else {
-          captions?.appendLocalCues?.(cues || []);
-        }
-      },
-      onSubtitleData: (_fmt, bytes) => {
-        if (stream === active) void captions?.appendLocalData?.(bytes);
-      },
+      ...embeddedSubtitleOptions({
+        getCaptions,
+        key: id => `emb:${gen}:${id}`,
+        isCurrent: () => stream === active || (stream === pending && stream.activating),
+      }),
     };
     const create = canvas => new UbuPlayer(canvas, source, stream.target,
       (message, error) => fail(stream, message, error), options);
@@ -386,7 +458,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   // Order changes and compensating writes so a cancelled request cannot undo
   // a newer selection. The decision for a new stream waits for its own write.
   function selectPartStreams(stream) {
-    const { resolved, audioId, subtitleId } = stream;
+    const { resolved, audioId, burnId: subtitleId } = stream;
     const part = resolved.part?.id;
     if (!part) return;
     const key = `${resolved.server.machineId || ''}:${part}`;
@@ -398,7 +470,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         stream.restorePart = {
           resolved,
           audioId: (!localFile && active.audioId) || resolved.audioTracks?.find(t => t.selected)?.id || resolved.audioTracks?.[0]?.id,
-          subtitleId: localFile ? null : active.subtitleId,
+          burnId: localFile ? null : active.burnId,
         };
       }
       const params = new URLSearchParams({
@@ -425,7 +497,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   }
 
   async function startHls(stream) {
-    const { resolved, quality, audioId, subtitleId, controller } = stream;
+    const { resolved, quality, audioId, burnId: subtitleId, controller } = stream;
     const { signal } = controller;
     const element = stream.video = stream === pending ? document.createElement('video') : video;
     element.playsInline = true;
@@ -450,14 +522,18 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     await selectPartStreams(stream);
     if (signal.aborted) return;
     stream.transcode = { uri: resolved.server.conn.uri, token: resolved.server.accessToken, session };
-    await fetch(`${resolved.server.conn.uri}/video/:/transcode/universal/decision?${hlsParams}`, {
+    const decision = await fetch(`${resolved.server.conn.uri}/video/:/transcode/universal/decision?${hlsParams}`, {
       headers: { Accept: 'application/json' },
       mode: 'cors',
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-    }).catch(() => {});
+    }).then(response => subtitleId && response.ok ? response.json() : null).catch(() => null);
     if (signal.aborted) return;
+    if (subtitleId && !confirmsBurn(decision, subtitleId)) {
+      fail(stream, 'Plex did not confirm burning these subtitles.');
+      return;
+    }
     const Hls = await hlsPromise;
     if (signal.aborted) return;
     const startPos = stream.target();
@@ -496,18 +572,39 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     }
   }
 
-  function promote(stream) {
-    if (stream !== pending) return;
+  async function promote(stream) {
+    if (stream !== pending || stream.activating || captionRequest) return;
+    // A new caption choice can interrupt renderer setup without losing
+    // the candidate decoder or starting a second Plex session.
+    const activation = stream.activating = new AbortController();
+    const current = () => stream === pending && stream.activating === activation;
+    try {
+      if (stream.sidecar) {
+        if (active.sidecar !== stream.sidecar &&
+            !await getCaptions().setLocalSubtitle(stream.sidecar, activation.signal, current)) {
+          throw new Error('Overlay refused');
+        }
+      } else if (stream.subtitleId && stream.ubu) {
+        const id = embeddedId(stream, stream.subtitleId);
+        if (!id || !await stream.ubu.selectSubtitle(id)) throw new Error('No matching embedded track');
+      } else if (active.subtitleId) {
+        await getCaptions().setLocalSubtitle(null);
+      }
+    } catch {
+      if (current()) cancelSwitch(true);
+      return;
+    }
+    if (!current()) return;
+    stream.activating = null;
     clearPreparation(stream);
     const previous = active;
     pending = null;
     active = stream;
     localFile = null;
     stream.restorePart = null;
-    clearEmbeddedSubtitles();
     if (stream.ubu) {
+      if (previous.burnId) void selectPartStreams({ resolved: stream.resolved, audioId: stream.audioId });
       surface.attachUbuPlayer(() => stream.ubu, stream.canvas);
-      if (stream.subtitleId) stream.ubu.selectSubtitle(toUbuSubId(stream.subtitleId));
       stream.ubu.setAudio(volume, muted);
     } else {
       if (previous.ubu) surface.detachUbuPlayer();
@@ -528,7 +625,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
   function makeStream(resolved, opts) {
     const useUbu = getPrefs?.()?.useUbuPlayer !== false && SUPPORTS_WEBCODECS;
     let quality = opts.quality || defaultQualityFor(resolved?.server?.conn, useUbu);
-    const burn = subtitleMode === 'burn' && Boolean(opts.subtitleId);
+    const burn = subtitleMode === 'burn' && Boolean(opts.subtitleId) && !opts.sidecar;
     const original = quality === 'direct' && useUbu && !burn;
     if (!opts.localFile && !original && !burn && quality === 'direct') quality = '720p4';
     return {
@@ -539,6 +636,8 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       controller: new AbortController(),
       audioId: opts.audioId || null,
       subtitleId: opts.subtitleId || null,
+      sidecar: opts.sidecar || null,
+      burnId: !opts.localFile && !original && !opts.sidecar ? opts.subtitleId || null : null,
       target: () => opts.getTarget?.() ?? Math.max(0, Number(opts.startAt) || 0),
     };
   }
@@ -564,6 +663,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     if (opts.localFile !== undefined) localFile = opts.localFile;
     if (!resolved && !localFile) return { mode: 'idle', quality: 'direct' };
     const stream = active = makeStream(resolved, opts);
+    stream.awaitingCaption = Boolean(stream.subtitleId);
     if (stream.mode === 'hls') {
       publishTracks(stream);
       await startHls(stream);
@@ -575,12 +675,19 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
 
   async function switchPlex(change, getTarget) {
     if (!active?.resolved) return;
-    const { quality, audioId, subtitleId } = pending || active;
-    const opts = { quality, audioId, subtitleId, ...change, getTarget, startAt: surface.currentTime() };
+    // A decision must use the last accepted track. In particular, a quality
+    // click during ASS startup must not prepare an unsubtitled transcode.
+    if (captionRequest) {
+      captionRequest.next = { change: { ...captionRequest.next?.change, ...change }, getTarget };
+      return;
+    }
+    const { quality, audioId, subtitleId, sidecar } = pending || active;
+    const opts = { quality, audioId, subtitleId, sidecar, ...change, getTarget, startAt: surface.currentTime() };
     cancelSwitch();
     if (localFile) {
       opts.audioId = null;
       opts.subtitleId = null;
+      opts.sidecar = null;
     }
     if (!active.ready || active.failed) {
       localFile = null;
@@ -588,7 +695,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     }
     const stream = makeStream(active.resolved, opts);
     if (stream.quality === active.quality && stream.mode === active.mode &&
-        stream.audioId === active.audioId && stream.subtitleId === active.subtitleId) {
+        stream.audioId === active.audioId && stream.subtitleId === active.subtitleId && stream.sidecar === active.sidecar) {
       return;
     }
     pending = stream;
@@ -645,18 +752,21 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
         surface.ubuplayer().selectAudio(active.audioId);
       } else void switchPlex({ audioId }, getTarget);
     },
-    setSubtitleTrack(subtitleId, getTarget) {
-      if (!active) return;
-      if (surface.isUbuPlayer() && !pending && (localFile || subtitleMode !== 'burn')) {
-        active.subtitleId = subtitleId || null;
-        clearEmbeddedSubtitles();
-        surface.ubuplayer().selectSubtitle(toUbuSubId(active.subtitleId));
-      } else void switchPlex({ subtitleId }, getTarget);
+    setSubtitleTrack(subtitleId, getTarget, sidecar) {
+      return chooseCaption(subtitleId || null, getTarget, sidecar);
+    },
+    clearLocalSubtitle(getTarget) {
+      if (captionRequest?.id === 'local') {
+        const next = captionRequest.next;
+        cancelCaptionRequest();
+        if (next) void switchPlex(next.change, next.getTarget);
+      }
+      if (active?.subtitleId === 'local' || pending?.subtitleId === 'local') void chooseCaption(null, getTarget);
     },
     setSubtitleMode(nextMode, getTarget) {
       subtitleMode = nextMode === 'burn' ? 'burn' : 'auto';
-      if (!active?.resolved || localFile || !(pending || active).subtitleId) return;
-      void switchPlex({}, getTarget);
+      const id = (pending || active)?.subtitleId;
+      if (active?.resolved && !localFile && id && id !== 'local') void chooseCaption(id, getTarget);
     },
     openDirect(reader, getTarget) {
       return open(null, { localFile: { reader }, quality: 'direct', startAt: getTarget(), getTarget });

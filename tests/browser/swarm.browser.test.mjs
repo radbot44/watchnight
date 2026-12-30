@@ -127,7 +127,7 @@ async function assertAligned(page, peer, kind, label) {
 }
 
 for (const engine of ['Chromium', 'Firefox']) {
-  async function plexPair(t, original) {
+  async function plexPair(t, original, captions = false) {
     const page = await (engine === 'Chromium' ? chrom : ff).newPage();
     const peer = await (engine === 'Chromium' ? ff : chrom).newPage();
     const errors = [];
@@ -139,7 +139,7 @@ for (const engine of ['Chromium', 'Firefox']) {
       await Promise.all([page.close(), peer.close()]);
       assert.deepEqual(errors, []);
     });
-    const plan = await startPlexPair(server.origin, page, peer, original);
+    const plan = await startPlexPair(server.origin, page, peer, original, captions);
     return { page, peer, plan };
   }
 
@@ -242,6 +242,101 @@ for (const engine of ['Chromium', 'Firefox']) {
       const box = await page.locator(selector).boundingBox();
       assert.ok(box && box.y >= 0 && box.y + box.height <= 375, selector + ' must fit above the fold');
     }
+  });
+
+  test(engine + ' Plex captions verify embedded indices, preserve the working choice and follow a pending switch', {
+    skip: plexSkip, timeout: 60000,
+  }, async t => {
+    const { page, peer, plan } = await plexPair(t, true, true);
+    const choose = value => page.locator('#subtitle-track').evaluate((select, id) => {
+      select.value = id;
+      select.dispatchEvent(new Event('change'));
+    }, value);
+    const selected = id => page.waitForFunction(value => document.getElementById('subtitle-track').value === value, id);
+    const text = caption => page.locator('.subtitle-text-layer').getByText(caption).waitFor({ timeout: 6000 });
+    const denied = () => page.locator('#switch-status').filter({ hasText: /subtitles are unavailable/i }).waitFor();
+    const sent = [];
+    page.on('request', r => {
+      if (new URL(r.url()).origin === server.origin && !new URL(r.url()).pathname.startsWith('/fixture/')) {
+        sent.push(r.url(), r.postData() || '');
+      }
+    });
+    await selectTrack(page, 'subtitle-track', '94');
+    await selected('94');
+    await text('Embedded four');
+    for (const id of ['93', '95', '91']) {
+      await choose(id);
+      await denied();
+      assert.equal(await page.inputValue('#subtitle-track'), '94');
+      await text('Embedded four');
+      await choose('94');
+      await page.locator('#switch-status').waitFor({ state: 'hidden' });
+    }
+    const slow = Promise.withResolvers();
+    plan.holdSidecar = slow.promise;
+    try {
+      await Promise.all([page.waitForRequest(r => r.url().includes('/streams/92.srt')), choose('92')]);
+      assert.equal(await page.inputValue('#subtitle-track'), '94');
+      await choose('90');
+      await selected('90');
+      await text('External 90.srt');
+    } finally {
+      slow.resolve();
+    }
+    assert.equal(plan.manifests.length, 0);
+    assert.deepEqual(plan.reads, ['91.srt', '92.srt', '90.srt']);
+    await advancing(page, 'original');
+    await text('External 90.srt');
+    await choose('');
+    await selected('');
+    const gate = Promise.withResolvers();
+    plan.hold = gate.promise;
+    try {
+      await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname.endsWith('/decision')),
+        selectTrack(page, 'quality', '1080p8'),
+      ]);
+      await choose('90');
+      await selected('90');
+      await text('External 90.srt');
+      await changeOutput(page, 'stereo', 39);
+    } finally {
+      gate.resolve();
+    }
+    await page.waitForFunction(() => document.querySelector('#quality').value === '1080p8');
+    await Promise.all([advancing(page), advancing(peer)]);
+    await text('External 90.srt');
+    assert.equal(plan.manifests.length, 1);
+    assert.deepEqual(plan.stops, []);
+    assert.deepEqual(plan.partSubtitles, []);
+    assert.equal(await page.evaluate(() => window.plexProbe.decoders), 1);
+    assert.equal(await page.evaluate(() => Boolean(window.plexProbe.captionLeak)), false);
+    assert.doesNotMatch(sent.join(' '), /local-101|X-Plex-Token|External 90|library\/streams/);
+  });
+
+  test(engine + ' Plex burn requires a matching decision and restores part selection on refusal', {
+    skip: plexSkip, timeout: 45000,
+  }, async t => {
+    const { page, plan } = await plexPair(t, true, true);
+    await page.locator('#subtitle-mode').evaluate(select => {
+      select.value = 'burn';
+      select.dispatchEvent(new Event('change'));
+    });
+    plan.burn = '95';
+    await selectTrack(page, 'subtitle-track', '94');
+    await page.locator('#switch-status').filter({ hasText: /could not switch/i }).waitFor();
+    await advancing(page, 'original');
+    assert.equal(await page.inputValue('#subtitle-track'), '');
+    assert.deepEqual(plan.partSubtitles, ['94', '0']);
+    plan.burn = '94';
+    await selectTrack(page, 'subtitle-track', '94');
+    await page.waitForFunction(() => document.querySelector('#subtitle-track').value === '94');
+    await advancing(page);
+    await selectTrack(page, 'subtitle-track', '');
+    await advancing(page, 'original');
+    assert.equal(await page.inputValue('#subtitle-track'), '');
+    assert.equal(plan.partSubtitles.at(-1), '0');
+    assert.equal(plan.stops.length, 2);
   });
 
   test(engine + ' Plex keeps live audio output changes during both directions of a stream switch', {

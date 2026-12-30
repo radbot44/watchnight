@@ -31,6 +31,10 @@ If Plex cannot play the room’s title, you stay in the room as a spectator. **R
 
 When you change Plex quality or a transcoded audio track, your current stream continues while the new one loads and catches up to the room. The player shows progress and any failure in fullscreen and in settings. You can retry the same option. Your friend keeps their own playback settings. Preparing a change can briefly require two streams from your Plex server. WatchNight retries temporary failures when releasing the old stream.
 
+You can change the volume or speaker layout during a stream switch. The incoming player stays muted until it takes over.
+
+In **Automatic** mode, WatchNight checks embedded tracks against the file you are playing and loads supported external subtitles directly from your Plex server. With **Burn-in**, Plex must confirm the requested track before the new stream takes over. If the selection fails, your previous captions stay selected. The room service receives neither your subtitle data nor your Plex token.
+
 When you seek together, the room waits for both players to be ready and allows time for the start command to reach everyone. If someone is still loading after 10 seconds, follow the prompt in the player.
 
 If a room connection drops briefly, an active file transfer can wait up to five seconds for an authorized source to reconnect. Your browser checks its playback position before reporting Ready again. If the leader leaves during playback, an eligible replacement can keep the room playing. A paused room stays paused.

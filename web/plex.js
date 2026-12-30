@@ -217,10 +217,14 @@ export function extractTracks(part) {
     channels: Number(s.channels) || 2,
     selected: Boolean(s.selected),
   }));
-  const subtitleTracks = streams.filter(s => Number(s.streamType) === 3).map((s, idx) => ({
+  // A Plex stream id addresses the provider. Only an explicit container
+  // index can identify an embedded subtitle in the viewer's own decoder.
+  const subtitleTracks = streams.filter(s => Number(s.streamType) === 3 && s.id != null).map((s, idx) => ({
     id: String(s.id),
     index: idx,
-    streamIndex: Number.isInteger(s.index) ? s.index : idx,
+    streamIndex: Number.isInteger(s.index) && s.index >= 0 ? s.index : null,
+    external: s.key != null || [true, 1, '1'].includes(s.external),
+    key: typeof s.key === 'string' ? s.key : '',
     codec: s.codec || '',
     lang: s.languageCode || s.language || '',
     title: s.extendedDisplayTitle || s.displayTitle || s.title || s.language || `Subtitle ${idx + 1}`,
@@ -228,6 +232,75 @@ export function extractTracks(part) {
     forced: Boolean(s.forced),
   }));
   return { audioTracks, subtitleTracks };
+}
+
+function subtitleFormat(codec) {
+  switch (String(codec).toLowerCase()) {
+    case 'ass': case 'ssa': return 'ass';
+    case 'pgs': case 'pgssub': case 'hdmv_pgs_subtitle': case 'sup': return 'pgs';
+    case 'srt': case 'subrip': case 'webvtt': case 'vtt': case 'mov_text': case 'text': case 'tx3g': return 'cues';
+    default: return null;
+  }
+}
+
+export function embeddedSubtitleId(track, decoded) {
+  if (!track || track.external || !Number.isInteger(track.streamIndex)) return null;
+  const matches = decoded?.filter(t => t.index === track.streamIndex && t.available !== false);
+  if (matches?.length !== 1) return null;
+  const target = matches[0];
+  if (track.codec && subtitleFormat(track.codec) !== target.delivery) return null;
+  return target.id;
+}
+
+// A requested burn is not evidence that Plex accepted this particular track.
+export function confirmsBurn(decision, id) {
+  const items = decision?.MediaContainer;
+  if (!items || Number(items.generalDecisionCode) >= 2000 || items.Metadata?.length !== 1) return false;
+  const media = items.Metadata[0]?.Media;
+  if (media?.length !== 1 || media[0]?.Part?.length !== 1) return false;
+  const streams = media[0].Part[0]?.Stream;
+  if (!Array.isArray(streams)) return false;
+  const tracks = streams.filter(s => Number(s?.streamType) === 3);
+  let chosen = tracks.filter(s => s.decision === 'burn');
+  if (!chosen.length && media[0].subtitleDecision === 'burn') {
+    chosen = tracks.length === 1 ? tracks : tracks.filter(s => [true, 1, '1'].includes(s.selected));
+  }
+  return chosen.length === 1 && String(chosen[0].id) === id;
+}
+
+const MAX_SUBTITLE_BYTES = 16 * 1024 * 1024;
+
+export async function readPlexSubtitle(server, track, signal) {
+  // Never follow a provider-supplied URL or redirect with a viewer credential.
+  const path = /^\/library\/streams\/(\d+)(?:\.[a-z0-9]+)?$/i.exec(track.key);
+  const format = subtitleFormat(track.codec);
+  if (!format || !path || path[1] !== track.id) throw new Error('Unsupported subtitle source');
+  const url = server.conn.uri + track.key + '?' + new URLSearchParams({ 'X-Plex-Token': server.accessToken });
+  const response = await fetch(url, {
+    mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+  });
+  const reader = response.body?.getReader();
+  const parts = [];
+  let length = 0;
+  try {
+    if (!response.ok || !reader || Number(response.headers.get('content-length')) > MAX_SUBTITLE_BYTES) {
+      throw new Error('Subtitle unavailable');
+    }
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > MAX_SUBTITLE_BYTES) throw new Error('Subtitle too large');
+      parts.push(value);
+    }
+  } finally {
+    await reader?.cancel().catch(() => {});
+  }
+  if (!length) throw new Error('Empty subtitle');
+  const data = new Uint8Array(await new Blob(parts).arrayBuffer());
+  if (format === 'pgs' && (data.length < 13 || data[0] !== 80 || data[1] !== 71)) throw new Error('Invalid PGS');
+  return { format, data };
 }
 
 function pickMedia(meta) {

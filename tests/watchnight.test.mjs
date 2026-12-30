@@ -10,6 +10,10 @@ import { verifyStagedAssets } from '../scripts/stage-assets.mjs';
 import { queueExtension, queueWrite, restoreQueue } from '../src/queue.mjs';
 import { createRoomCoordinator, createRoomState } from '../upstream/uburoom/shared/sync/index.mjs';
 import {
+  confirmsBurn,
+  embeddedSubtitleId,
+  extractTracks,
+  readPlexSubtitle,
   createPlexLibraryAdapter,
   discoverServers,
   getEpisodesForContainer,
@@ -1534,6 +1538,32 @@ test('a slow replacement catches a moving room without seeking on every decoded 
   assert.ok(replacementRate(0.4, false, true) < 1);
   assert.equal(replacementRate(-0.1, true, true), null);
   assert.equal(replacementRate(0.03, true, false), 1);
+});
+
+test('Plex subtitle routes preserve provider identity and reject unverified tracks or destinations', async () => {
+  const { subtitleTracks } = extractTracks({ Stream: [
+    { streamType: 3, id: 40, index: 6, codec: 'subrip' },
+    { streamType: 3, id: 50, codec: 'srt' },
+    { streamType: 3, id: 60, key: '/library/streams/60.srt', index: 6, codec: 'srt' },
+  ] });
+  const decoded = [{ index: 6, delivery: 'cues', id: 'local-s-6' }];
+  assert.equal(embeddedSubtitleId(subtitleTracks[0], decoded), 'local-s-6');
+  assert.equal(embeddedSubtitleId(subtitleTracks[1], decoded), null);
+  assert.equal(embeddedSubtitleId(subtitleTracks[2], decoded), null);
+  assert.equal(embeddedSubtitleId({ ...subtitleTracks[0], codec: 'ass' }, decoded), null);
+  assert.equal(embeddedSubtitleId(subtitleTracks[0], [...decoded, ...decoded]), null);
+  for (const key of ['//outside.invalid', '/library/streams/42.srt', '/library/streams/60/../other', '/other']) {
+    await assert.rejects(readPlexSubtitle(null, { ...subtitleTracks[2], key }), /Unsupported subtitle source/);
+  }
+  const stream = { streamType: 3, id: 40 };
+  const output = { subtitleDecision: 'burn', Part: [{ Stream: [stream] }] };
+  const result = { MediaContainer: { Metadata: [{ Media: [output] }] } };
+  assert.ok(confirmsBurn(result, '40'));
+  output.Part[0].Stream.push({ ...stream, id: 41 });
+  assert.ok(!confirmsBurn(result, '40'));
+  stream.decision = 'burn';
+  assert.ok(confirmsBurn(result, '40'));
+  assert.ok(!confirmsBurn(result, '41'));
 });
 
 test('WN-09 & WN-12: WatchPlayer deduplicates HLS part stream PUTs and restores subtitleStreamID=0 when turned off', async t => {
