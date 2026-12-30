@@ -245,11 +245,13 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     stream.ubu?.destroy();
   }
 
-  function cancelSwitch() {
+  function cancelSwitch(failed = false) {
     const previous = pending;
+    if (!previous) return;
     pending = null;
     dispose(previous);
-    if (previous?.restorePart) void selectPartStreams(previous.restorePart);
+    if (previous.restorePart) void selectPartStreams(previous.restorePart);
+    onSwitch?.(failed ? 'Could not switch. Kept the previous stream.' : '', { failed });
   }
 
   globalThis.window?.addEventListener?.('pagehide', () => {
@@ -268,8 +270,7 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
 
   function fail(stream, message, error) {
     if (pending === stream) {
-      cancelSwitch();
-      onSwitch?.('Could not switch. Kept the previous stream.', { failed: true });
+      cancelSwitch(true);
     } else if (active === stream) {
       if (stream.mode === 'ubuplayer' && !localFile && stream.resolved) {
         void open(stream.resolved, { quality: '720p4', audioId: stream.audioId, subtitleId: stream.subtitleId,
@@ -542,6 +543,22 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     };
   }
 
+  // Output belongs to the viewer. A change must reach a warming decoder too,
+  // without letting it become audible until it owns the surface.
+  function applyOutput(stream, prefs) {
+    const ubu = stream?.ubu;
+    if (!ubu) return;
+    ubu.setHdrTarget(wantHdrTarget(prefs.hdrMode));
+    ubu.setVideoOptions({
+      peakDetect: (prefs.tonemap || 'dynamic') !== 'static',
+      debandMode: prefs.deband || 'auto',
+      scalingMode: prefs.scaling || (IS_MOBILE ? 'standard' : 'high'),
+    });
+    ubu.setBufferPreset(prefs.bufferPreset || 'auto');
+    ubu.setAudioMode(prefs.audioMode || 'normal');
+    ubu.setAudioOutput(prefs.audioOutput || 'auto');
+  }
+
   async function open(resolved, opts = {}) {
     stop();
     if (opts.localFile !== undefined) localFile = opts.localFile;
@@ -572,7 +589,6 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
     const stream = makeStream(active.resolved, opts);
     if (stream.quality === active.quality && stream.mode === active.mode &&
         stream.audioId === active.audioId && stream.subtitleId === active.subtitleId) {
-      onSwitch?.('');
       return;
     }
     pending = stream;
@@ -612,22 +628,12 @@ export function createWatchPlayer({ video, stage, getCaptions, getPrefs, onTrack
       muted = Boolean(m);
       if (surface.isUbuPlayer()) surface.ubuplayer().setAudio(volume, muted);
       else { video.volume = volume; video.muted = muted; }
+      if (pending?.ubu) pending.ubu.setAudio(volume, true);
+      if (pending?.video) pending.video.volume = volume;
     },
-    applyPrefs(prefs, getTarget) {
-      const ubu = surface.ubuplayer();
-      if (!ubu) return;
-      ubu.setHdrTarget?.(wantHdrTarget(prefs.hdrMode));
-      ubu.setVideoOptions?.({
-        peakDetect: (prefs.tonemap || 'dynamic') !== 'static',
-        debandMode: prefs.deband || 'auto',
-        scalingMode: prefs.scaling || (IS_MOBILE ? 'standard' : 'high'),
-      });
-      ubu.setBufferPreset?.(prefs.bufferPreset || 'auto');
-      ubu.setAudioMode?.(prefs.audioMode || 'normal');
-      if (prefs.audioOutput && ubu.audioOutput !== prefs.audioOutput && active) {
-        const { resolved, quality, audioId, subtitleId } = active;
-        void open(resolved, { quality, audioId, subtitleId, localFile, startAt: getTarget?.() ?? surface.currentTime(), getTarget });
-      }
+    applyPrefs(prefs) {
+      applyOutput(active, prefs);
+      applyOutput(pending, prefs);
     },
     setQuality(quality, getTarget) {
       void switchPlex({ quality }, getTarget);

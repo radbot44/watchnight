@@ -60,7 +60,7 @@ function instrumentViewer({ id, original, guest }) {
     localStorage.setItem('watchnight.plex.user', JSON.stringify({ name: 'Viewer ' + id, id }));
   }
   localStorage.setItem('watchnight.playerPrefs', JSON.stringify({ useUbuPlayer: original }));
-  const probe = window.plexProbe = {};
+  const probe = window.plexProbe = { decoders: 0 };
   // Observe the existing room connection to cue the test movie via a normal command.
   window.WebSocket = class extends WebSocket {
     constructor(...args) {
@@ -78,6 +78,7 @@ function instrumentViewer({ id, original, guest }) {
   window.Worker = class extends Worker {
     constructor(...args) {
       super(...args);
+      if (String(args[0]).includes('ubuplayer-worker')) probe.decoders++;
       this.addEventListener('message', ({ data }) => {
         if (data?.type === 'framePresented' && stage?.querySelector('#ubuplayer-canvas:not([hidden])')) {
           present('original', data.mediaTime);
@@ -150,6 +151,7 @@ export async function joinViewer(page, origin, room, id, original, guest = false
       return route.fulfill({ json: { MediaContainer: { Directory: [{ type: 'movie', key: '1', title: 'Movies' }] } } });
     }
     if (path.endsWith('/file.mp4')) {
+      await plan.holdOriginal;
       const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
       const start = Number(range?.[1] || 0);
       const end = Math.min(mp4.length - 1, Number(range?.[2] || mp4.length - 1));

@@ -66,6 +66,15 @@ async function selectTrack(page, id, value) {
   await page.click(`#player-settings-choices button[data-value="${value}"]`);
 }
 
+async function changeOutput(page, output, volume) {
+  await page.evaluate(({ output, volume }) => {
+    document.querySelector('#audio-output-group [data-value="' + output + '"]').click();
+    const slider = document.querySelector('#player-volume');
+    slider.value = volume;
+    slider.dispatchEvent(new Event('input'));
+  }, { output, volume });
+}
+
 async function openDocumentPiP(page, { shortcut = false } = {}) {
   await page.hover('#stage');
   const [pip] = await Promise.all([
@@ -233,6 +242,51 @@ for (const engine of ['Chromium', 'Firefox']) {
       const box = await page.locator(selector).boundingBox();
       assert.ok(box && box.y >= 0 && box.y + box.height <= 375, selector + ' must fit above the fold');
     }
+  });
+
+  test(engine + ' Plex keeps live audio output changes during both directions of a stream switch', {
+    skip: plexSkip, timeout: 60000,
+  }, async t => {
+    const { page, peer, plan } = await plexPair(t, true);
+    const gate = Promise.withResolvers();
+    plan.hold = gate.promise;
+    const original = await page.locator('#ubuplayer-canvas').elementHandle();
+    try {
+      await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname.endsWith('/decision')),
+        selectTrack(page, 'quality', '1080p8'),
+      ]);
+      await changeOutput(page, 'stereo', 37);
+      await Promise.all([advancing(page, 'original'), advancing(peer)]);
+      assert.ok(await original.evaluate(canvas => canvas.isConnected));
+      assert.equal(await page.evaluate(() => window.plexProbe.decoders), 1);
+      assert.ok(await page.isVisible('#switch-status'));
+      assert.deepEqual(plan.stops, []);
+    } finally {
+      gate.resolve();
+    }
+    await page.waitForFunction(() => document.querySelector('#quality').value === '1080p8');
+    assert.equal(await page.locator('#video').evaluate(v => Math.round(v.volume * 100)), 37);
+    assert.ok(await page.isHidden('#switch-status'));
+    assert.equal(plan.manifests.length, 1);
+    const reverse = Promise.withResolvers();
+    plan.holdOriginal = reverse.promise;
+    try {
+      await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname.endsWith('/file.mp4')),
+        selectTrack(page, 'quality', 'direct'),
+      ]);
+      await changeOutput(page, 'auto', 46);
+      await Promise.all([advancing(page), advancing(peer)]);
+      assert.equal(await page.locator('#video').evaluate(v => Math.round(v.volume * 100)), 46);
+    } finally {
+      reverse.resolve();
+    }
+    await page.waitForFunction(() => document.querySelector('#quality').value === 'direct');
+    await assertAligned(page, peer, 'original', 'after output changes');
+    assert.equal(await page.evaluate(() => window.plexProbe.decoders), 2);
+    assert.ok(await page.isHidden('#switch-status'));
+    assert.deepEqual(plan.stops, [plan.manifests[0].session]);
   });
 
   test(engine + ' Plex retries a transient stop only for the retired session', {
@@ -1461,6 +1515,10 @@ test(
     // 3. Synchronized playback + large seek (600s) + full local completion
     await host.page.click('#player-play');
     await Promise.all([waitTime(host.page, 1.5), waitTime(guest.page, 1.5)]);
+    const receivingCanvas = await guest.page.locator('#ubuplayer-canvas').elementHandle();
+    await changeOutput(guest.page, 'stereo', 43);
+    await waitTime(guest.page, 2.2);
+    assert.ok(await receivingCanvas.evaluate(canvas => canvas.isConnected), 'Keep the running peer reader');
     await guest.page.waitForFunction(
       () => (document.querySelector('.queue-now-playing .direct-transfer .direct-status')?.textContent || '').includes('Available locally'),
       null,
@@ -2115,6 +2173,10 @@ test(
     await fGuest.page.waitForFunction(() => document.querySelectorAll('.wn-ready-dot.is-ready').length === 2);
     await cHost.page.click('#player-play');
     await Promise.all([waitTime(cHost.page, 1.5), waitTime(fGuest.page, 1.5)]);
+    const receivingCanvas = await fGuest.page.locator('#ubuplayer-canvas').elementHandle();
+    await changeOutput(fGuest.page, 'stereo', 43);
+    await waitTime(fGuest.page, 2.2);
+    assert.ok(await receivingCanvas.evaluate(canvas => canvas.isConnected), 'Keep the running peer reader');
     const fDiag = await fGuest.page.evaluate(() => window.watchNightDiagnostics());
     assert.equal(fDiag.peers[0]?.isDirect, true);
 
