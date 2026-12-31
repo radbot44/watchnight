@@ -576,6 +576,7 @@ for (const engine of ['Chromium', 'Firefox']) {
     await guest.waitForSelector('#rejoin-room');
     assert.equal(await guest.innerText('#last-room-title'), 'Switch test');
     assert.equal(await guest.innerText('#last-room-detail'), '2 people in the room');
+    await guest.click('#account-btn');
     await guest.click('#signout-btn');
     assert.ok(await guest.isHidden('#last-room'));
     assert.equal(await guest.evaluate(() => localStorage.getItem('watchnight.lastRoom')), null);

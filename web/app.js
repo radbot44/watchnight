@@ -108,7 +108,6 @@ function fmtTime(sec) {
 
 mountIconSprite();
 $('account-icon').replaceChildren(icon(document, 'user'));
-setBtn($('signout-btn'), 'logout');
 setBtn($('empty-browse'), 'clapperboard', 'Browse media');
 setBtn($('empty-share'), 'share', 'Invite');
 setBtn($('join-playback'), 'play');
@@ -1950,6 +1949,7 @@ function updateAuthUI() {
   if (!signedIn && lobby.parentElement !== $('stage')) $('ubuplayer-canvas').after(lobby);
   $('account-pill').hidden = !signedIn;
   $('account-name').textContent = auth.user?.name || '';
+  $('account-btn').ariaLabel = 'Account: ' + (auth.user?.name || '');
   $('plex-signin-btn').hidden = signedIn;
   $('create-room-btn').hidden = !signedIn;
   showHome(signedIn);
@@ -2422,7 +2422,7 @@ export async function startSignIn(preOpenedPopup) {
   }
 }
 $('plex-signin-btn').onclick = $('spectator-signin').onclick = () => void startSignIn();
-$('signout-btn').onclick = () => {
+function signOut() {
   forgetRoom();
   discovery.abort();
   discovery = new AbortController();
@@ -2435,7 +2435,13 @@ $('signout-btn').onclick = () => {
   $('library-unavailable').hidden = true;
   void library.setCatalog(undefined);
   leaveRoom();
-};
+}
+roomMenu($('account-btn'), 'Account', panel => {
+  const light = document.documentElement.dataset.theme === 'light';
+  appendAction(panel, 'About WatchNight', 'info-circle', () => $('about-popup').showPopover());
+  appendAction(panel, light ? 'Dark theme' : 'Light theme', light ? 'moon' : 'sun', () => $('theme-toggle').click());
+  appendAction(panel, 'Sign out', 'logout', signOut).id = 'signout-btn';
+});
 const rollName = $('guest-name-roll');
 uburoomControls.content(rollName, { label: 'New random name', icon: 'arrows-shuffle', iconOnly: true });
 const dialogName = guestNameField($('guest-name'), rollName);

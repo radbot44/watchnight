@@ -430,6 +430,23 @@
       block-size: fit-content;
     }
   }
+  .wn-about-popup p a { color: var(--accent-text); }
+  /* Signed in, both live in the account menu. */
+  html[data-signed-in='true'] :is(#about-btn, #theme-toggle) {
+    display: none;
+  }
+  #account-pill, #account-btn {
+    min-width: 0;
+  }
+  .wn-account-more {
+    display: inline-flex;
+    flex: none;
+    color: var(--muted);
+  }
+  #account-btn .wn-account-more svg {
+    width: 16px;
+    height: 16px;
+  }
   .wn-about-popup h2 {
     margin: 0 0 var(--space-8);
     font-size: 18px;
@@ -1284,8 +1301,10 @@
   body[data-layout='phone'].outside-room .wn-signed-in-lobby {
     margin-inline: var(--space-12);
   }
-  body[data-layout='phone'].outside-room #library-heading {
-    display: flex;
+  /* The stage already offers to browse, and the Room panel beside it to invite. */
+  body.idle-player .queue-empty-actions .queue-browse,
+  body[data-tabs='off']:not(.theater, .immersive) #empty-share {
+    display: none;
   }
   @media (min-width: 701px) and (max-width: 1100px) {
     body:not([data-layout='phone']) .wn-signed-in-lobby .wn-lobby-actions {
@@ -1531,14 +1550,8 @@
     }
   }
   @media (max-width: 500px) {
-    html[data-signed-in='true'] #account {
-      flex-wrap: wrap;
-    }
-    html[data-signed-in='true'] #account > .account-actions {
-      flex: 1 1 220px;
-    }
-    #account-pill .identity {
-      min-width: 0;
+    html[data-signed-in='true'] :is(.wn-brand-by, .wn-brand-uburoom) {
+      display: none;
     }
   }
   @media (max-width: 440px) {

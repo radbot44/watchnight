@@ -121,16 +121,16 @@
             </svg>
           </button>
           <span id="account-pill" class="identity-group" hidden>
-            <span class="identity quiet" aria-label="Signed in as">
+            <button id="account-btn" class="identity quiet" type="button">
               <span id="account-icon" class="identity-icon" aria-hidden="true"><!--icon:user--></span>
               <span id="account-name" class="identity-name"></span>
-            </span>
-            <button id="signout-btn" class="icon-button" type="button" aria-label="Sign out" title="Sign out"><!--icon:logout--></button>
+              <span class="wn-account-more" aria-hidden="true"><!--icon:chevron-down--></span>
+            </button>
           </span>
         </div>
         <section id="about-popup" class="wn-about-popup" popover="auto" aria-labelledby="about-heading">
           <h2 id="about-heading">About WatchNight</h2>
-          <p>Watch movies and shows together, in sync, wherever you are.</p>
+          <p>Watch movies and shows together, in sync, wherever you are. Built with <a href="https://uburoom.com" target="_blank" rel="noopener noreferrer">uburoom</a>.</p>
           <ul class="wn-lobby-points">
             <li class="wn-lobby-point">
               <span class="wn-lobby-point-icon"><!--icon:clapperboard--></span>
@@ -211,7 +211,7 @@
                     </div>
                   </div>
                   <div class="wn-lobby-actions wn-lobby-actions-row">
-                    <button id="create-room-btn" hidden class="primary wn-create-btn" type="button">Start a room</button>
+                    <button id="create-room-btn" hidden class="quiet wn-create-btn" type="button">Start an empty room</button>
                     <button id="file-start" type="button" class="quiet wn-source">
                       <span class="wn-source-icon"><!--icon:clapperboard--></span>
                       <span class="wn-source-info">
