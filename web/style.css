@@ -666,13 +666,6 @@
     text-align: left;
     font-size: 13px;
   }
-  /* The remembered room can appear or expire from another tab. Reserve
-     its row so the desktop card never re-centers around a changing height. */
-  #stage-lobby:not([data-invite]) .wn-lobby-actions:has(#last-room[hidden])::after {
-    content: '';
-    width: 100%;
-    height: 48px;
-  }
   #stage-lobby:not([data-invite]) #last-room:not([hidden]) {
     display: flex;
     align-items: center;
@@ -1462,6 +1455,11 @@
       flex: 1;
       align-content: center;
       padding-block-end: 8vh;
+    }
+    /* Balance the missing Rejoin row outside the centered card, so forgetting
+       a room moves only its bottom edge. */
+    html:not([data-signed-in='true']) body.outside-room #viewing-section:has(#stage-lobby:not([data-invite]) #last-room[hidden]) {
+      margin-block-end: calc(48px + var(--space-10));
     }
   }
   #section-tab-media[hidden] {
