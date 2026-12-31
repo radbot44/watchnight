@@ -529,8 +529,10 @@ for (const engine of ['Chromium', 'Firefox']) {
     await page.click('#section-tab-media');
     await positions.nth(1).press('Enter');
     await page.waitForSelector('#section-tab-queue[aria-selected=true]');
-    const highlighted = page.locator('.queue-highlight');
-    assert.equal(await highlighted.getAttribute('data-entry-id'), before[2]);
+    // Undo's own highlight stays on #2 until the link moves it, two frames after the tab opens.
+    const highlighted = page.locator(`.queue-highlight[data-entry-id="${before[2]}"]`);
+    await highlighted.waitFor();
+    assert.equal(await page.locator('.queue-highlight').count(), 1);
     assert.ok(await highlighted.evaluate(el => el === document.activeElement));
     await highlighted.waitFor({ state: 'detached' });
     // A second editor changes the queue while the first is deciding whether to clear it.
