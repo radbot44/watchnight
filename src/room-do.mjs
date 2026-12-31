@@ -926,8 +926,14 @@ export class RoomDurableObject extends DurableObject {
 
       if (msg.type === 'ready') {
         if (msg.mediaVersion !== this.room.mediaVersion || msg.readinessVersion !== this.room.readinessVersion) return;
-        if (msg.ready && this.room.initialGate && this.room.readinessTimedOut && !this.room.manualPaused) {
-          await this.coordinator.step(this.room, r => { r.readinessTimedOut = false; }, { quiet: true });
+        // A slow seek can finish after the wait expired. Clearing the flag alone is
+        // undone by the passed deadline, so reopen the wait once nobody else is loading.
+        if (msg.ready && this.room.initialGate && this.room.readinessTimedOut && !this.room.manualPaused &&
+            [...this.room.initialViewers].every(id => {
+              const viewer = this.room.viewers.get(id);
+              return id === viewerId || !viewer || (viewer.ready && viewer.version === this.room.mediaVersion);
+            })) {
+          await this.coordinator.step(this.room, r => { beginReadiness(r); }, { quiet: true });
         }
         await this.coordinator.dispatch(this.room, {
           type: 'ready',

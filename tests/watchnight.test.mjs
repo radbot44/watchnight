@@ -1409,14 +1409,30 @@ test('episode completion precedes discovery and its late offer survives only the
   }
 });
 
-test('WN-05: readinessTimedOut extends wait when 0 viewers are ready and starts when at least 1 viewer is ready', async t => {
+test('WN-05: readinessTimedOut extends wait when 0 viewers are ready, starts when at least 1 viewer is ready and resumes once the last viewer is ready', async t => {
   const [roomWaitId, roomStartId] = await Promise.all([createRoom(), createRoom()]);
   const waitHost = await join(t, roomWaitId, undefined, base, 'WaitHost');
   const startHost = await join(t, roomStartId, undefined, base, 'StartHost');
   const slowGuest = await join(t, roomStartId, undefined, base, 'SlowGuest');
 
+  const [soloRoomId, pairRoomId] = await Promise.all([createRoom(), createRoom()]);
+  const solo = await join(t, soloRoomId, undefined, base, 'Solo');
+  const pairHost = await join(t, pairRoomId, undefined, base, 'PairHost');
+  const pairGuest = await join(t, pairRoomId, undefined, base, 'PairGuest');
+  const ready = peer => peer.send({
+    type: 'ready', mediaVersion: peer.state.mediaVersion, readinessVersion: peer.state.readinessVersion, ready: true,
+  });
+
   assert.ok((await waitHost.command('queue.add', { item: item(1) })).ok);
   assert.ok((await startHost.command('queue.add', { item: item(1) })).ok);
+  assert.ok((await pairHost.command('queue.add', { item: item(1) })).ok);
+  assert.ok((await solo.command('queue.add', { item: item(1) })).ok);
+  // Playing, then seeking somewhere that takes longer than the wait to load.
+  const soloStarted = solo.receive(m => m.type === 'state' && m.state?.paused === false);
+  ready(solo);
+  await soloStarted;
+  assert.ok((await solo.command('media.seek.absolute', { seconds: 12 })).ok);
+  assert.equal(solo.state.waitingForReady, true);
 
   // StartHost becomes ready, SlowGuest does not; in roomWaitId nobody is ready.
   startHost.send({
@@ -1430,7 +1446,23 @@ test('WN-05: readinessTimedOut extends wait when 0 viewers are ready and starts 
   await Promise.all([
     waitHost.receive(m => m.type === 'state' && m.readiness?.timedOut === true, 13_000),
     startHost.receive(m => m.type === 'state' && m.readiness?.timedOut === true, 13_000),
+    solo.receive(m => m.type === 'state' && m.readiness?.timedOut === true, 13_000),
+    pairHost.receive(m => m.type === 'state' && m.readiness?.timedOut === true, 13_000),
   ]);
+
+  // A seek that finishes loading late resumes by itself at the seek target.
+  const soloResumed = solo.receive(m => m.type === 'state' && m.state?.paused === false);
+  ready(solo);
+  assert.ok(Math.abs((await soloResumed).state.position - 12) < 2);
+
+  // The first of two late viewers keeps the prompt. The last one starts the room.
+  const oneReady = pairHost.receive(m => m.type === 'state' && m.readiness?.canStart === true);
+  ready(pairHost);
+  assert.equal((await oneReady).readiness.timedOut, true);
+  const pairStarted = pairHost.receive(m => m.type === 'state' && m.state?.paused === false);
+  ready(pairGuest);
+  await pairStarted;
+
   assert.equal(waitHost.state.readiness.canStart, false);
   assert.equal(startHost.state.readiness.canStart, true);
   assert.ok(startHost.state.readiness.blockers.includes('SlowGuest'));
