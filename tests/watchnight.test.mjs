@@ -16,6 +16,7 @@ import {
   readPlexSubtitle,
   createPlexLibraryAdapter,
   discoverServers,
+  openServers,
   getEpisodesForContainer,
   getStoredAuth,
   signInWithPlex,
@@ -924,6 +925,48 @@ test('WN-01 & WN-08: signInWithPlex fails fast on blocked popups, handles synchr
     discoverServers('stale-token'),
     err => err?.status === 401 && /expired/i.test(err.message),
   );
+});
+
+test('a returning viewer opens on remembered Plex servers without waiting for an offline one', async t => {
+  const origFetch = globalThis.fetch;
+  const store = new Map([['watchnight.plex.token', 'account']]);
+  globalThis.localStorage = {
+    getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k),
+  };
+  t.after(() => { globalThis.fetch = origFetch; delete globalThis.localStorage; });
+  const server = (id, uri) => ({ name: id, clientIdentifier: id, provides: 'server', accessToken: id + '-token',
+    connections: [{ uri, protocol: 'https', local: false, relay: false }] });
+  const list = [server('home', 'https://home.test'), server('friend', 'https://friend.test')];
+  let offline, moved = false, denied = false;
+  globalThis.fetch = async url => {
+    if (String(url).includes('/resources')) return denied ? new Response('', { status: 401 }) : Response.json(list);
+    if (String(url).startsWith('https://friend.test')) return new Promise((_, reject) => { offline = () => reject(Error('offline')); });
+    if (moved && String(url).startsWith('https://home.test')) throw new Error('moved');
+    return Response.json({});
+  };
+  // The first visit has nothing to go on and waits for discovery.
+  const first = openServers('account');
+  await new Promise(r => setTimeout(r, 200));
+  offline();
+  assert.deepEqual((await first).servers.map(s => s.machineId), ['home']);
+  // The next one opens while the offline server is still being tried.
+  const second = await openServers('account');
+  assert.deepEqual(second.servers.map(s => s.machineId), ['home']);
+  assert.equal(await Promise.race([second.settled, new Promise(r => setTimeout(r, 200, 'checking'))]), 'checking');
+  offline();
+  assert.deepEqual((await second.settled).map(s => s.machineId), ['home']);
+  // A remembered address that no longer answers falls back to discovery.
+  moved = true;
+  list[0].connections[0].uri = 'https://moved.test';
+  const third = openServers('account');
+  await new Promise(r => setTimeout(r, 200));
+  offline();
+  assert.equal((await third).servers[0].conn.uri, 'https://moved.test');
+  // An expired session is reported, and signing out forgets the servers.
+  denied = true;
+  await assert.rejects((await openServers('account')).settled, err => err.status === 401);
+  signOutPlex();
+  assert.equal(store.has('watchnight.plex.servers'), false);
 });
 
 test('WN-02: leaving an active room freezes timeline position across empty gaps and preserves creator identity', async t => {

@@ -28,18 +28,33 @@ export function bindJoinForm(join) {
   const form = document.getElementById('join-form');
   if (!form) return;
   const field = document.getElementById('join-input');
-  field.oninput = () => showJoinError();
+  let check = 0;
+  field.oninput = () => {
+    check++;
+    showJoinError();
+  };
   document.getElementById('join-clear').onclick = () => {
     field.value = '';
-    showJoinError();
+    field.oninput();
     field.focus();
   };
-  form.onsubmit = event => {
+  form.onsubmit = async event => {
     event.preventDefault();
     const code = parseRoomCode(field.value);
     document.getElementById('lobby-error').hidden = true;
     if (!code) return showJoinError('Enter the full room code or invite link.');
     showJoinError();
+    // Look the room up before leaving the lobby. A mistyped code stays here
+    // instead of opening a room page and coming straight back.
+    const attempt = ++check;
+    try {
+      const room = await roomPreview(code);
+      if (attempt !== check || !document.body.classList.contains('outside-room')) return;
+      if (!room) return showJoinError('Room not found or expired. Check the code or ask for a new link.');
+    } catch {
+      if (attempt === check) showJoinError('Couldn’t reach the room. Try again.');
+      return;
+    }
     if (join) join(code);
     else location.assign('/r/' + code);
   };

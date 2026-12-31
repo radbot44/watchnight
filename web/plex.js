@@ -2,6 +2,7 @@ const PLEX_TV = 'https://plex.tv/api/v2';
 const KEY_CLIENT = 'watchnight.plex.clientId';
 const KEY_TOKEN = 'watchnight.plex.token';
 const KEY_USER = 'watchnight.plex.user';
+const KEY_SERVERS = 'watchnight.plex.servers';
 const memStore = new Map();
 
 function readStore(key) {
@@ -40,6 +41,7 @@ export function getStoredAuth() {
 export function signOutPlex() {
   removeStore(KEY_TOKEN);
   removeStore(KEY_USER);
+  removeStore(KEY_SERVERS);
 }
 
 function plexTvHeaders(token = '') {
@@ -94,6 +96,7 @@ export async function signInWithPlex(options = {}) {
     if (!userRes.ok) throw new Error('Could not load Plex account.');
     const raw = await userRes.json();
     const user = { id: String(raw.id || ''), name: raw.friendlyName || raw.username || raw.title || 'Viewer', thumb: raw.thumb || '' };
+    removeStore(KEY_SERVERS);
     writeStore(KEY_TOKEN, authToken);
     writeStore(KEY_USER, JSON.stringify(user));
     succeeded = true;
@@ -173,6 +176,35 @@ export async function discoverServers(accountToken, signal) {
     return { name: s.name, machineId: s.clientIdentifier, accessToken: s.accessToken, owned: Boolean(s.owned), conn };
   }));
   return found.filter(Boolean);
+}
+
+function savedServers() {
+  try {
+    const list = JSON.parse(readStore(KEY_SERVERS) || '[]');
+    return list.filter(s => s?.machineId && s.accessToken && /^https?:\/\//.test(s.conn?.uri));
+  } catch {
+    return [];
+  }
+}
+
+// Discovery waits for every server on the account, including ones that are
+// offline. Open on the connections that worked last time and let discovery
+// finish behind them. `settled` has the complete, current list.
+export async function openServers(accountToken, signal) {
+  const current = () => !signal?.aborted && readStore(KEY_TOKEN) === accountToken;
+  const saved = current() ? savedServers() : [];
+  const settled = discoverServers(accountToken, signal).then(list => {
+    if (current()) {
+      writeStore(KEY_SERVERS, JSON.stringify(list.map(({ name, machineId, accessToken, owned, conn }) => (
+        { name, machineId, accessToken, owned, conn: { uri: conn.uri, local: conn.local, relay: conn.relay } }
+      ))));
+    }
+    return list;
+  });
+  settled.catch(() => {}); // The consumer of this promise reports errors.
+  const probes = saved.map(s => probeConnection(s.conn, s.accessToken, 1500, signal).then(() => s, () => null));
+  const servers = (await Promise.all(probes)).filter(Boolean);
+  return { servers: servers.length ? servers : await settled, settled };
 }
 
 export async function plexJson(server, path, signal) {

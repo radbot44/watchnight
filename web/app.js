@@ -14,7 +14,7 @@ import { formatSubtitleOffset, normalizeSubtitleOffset, parseSubtitleText, uburo
 import { mount as mountLibrary } from '/watch-library.js';
 import { mount as mountSidebar } from '/watch-sidebar.js';
 import {
-  buildMediaDescriptor, createPlexLibraryAdapter, discoverServers, getEpisodesForContainer,
+  buildMediaDescriptor, createPlexLibraryAdapter, getEpisodesForContainer, openServers,
   getMetadata, getNextEpisodeDescriptor, getStoredAuth, resolveMediaForViewer,
   signInWithPlex, signOutPlex,
 } from './plex.js';
@@ -157,6 +157,7 @@ const prefs = loadPrefs();
 let auth = getStoredAuth();
 let servers = [];
 let serversPromise = null;
+let serversSettled = null;
 let discovery = new AbortController();
 let roomWork = new AbortController();
 const roomReadyWaiters = new Set();
@@ -1919,6 +1920,10 @@ async function handleMediaChange(media) {
   showRoomStatus('Loading…', { loading: true });
   let failure = await initPlexServers();
   if (signal.aborted) return;
+  // A remembered relay limits quality, and a missing server may still answer.
+  const origin = servers.find(s => s.machineId === media.originMachineId);
+  if (!origin || origin.conn.relay) await serversSettled;
+  if (signal.aborted) return;
   const resolved = await resolveMediaForViewer(servers, media, signal, reason => { failure = reason; });
   if (signal.aborted) return;
   if (!resolved) {
@@ -1971,23 +1976,35 @@ function initPlexServers(pending) {
   // The shared library initializes once per account. Give it the complete catalog.
   const opening = startup.beginMedia($('library-content'));
   signal.addEventListener('abort', opening.cancel, { once: true });
-  serversPromise = (pending?.promise || discoverServers(auth.token, signal)).then(list => {
+  function expired(err) {
+    serversPromise = null;
+    forgetRoom();
+    signOutPlex();
+    auth = { token: '', user: null };
+    servers = [];
+    void library.setCatalog(undefined);
+    if (currentRoomId) leaveRoom({ push: false });
+    else updateAuthUI();
+    $('lobby-error').textContent = err.message;
+    $('lobby-error').hidden = false;
+  }
+  serversPromise = (pending?.promise || openServers(auth.token, signal)).then(opened => {
     if (signal.aborted) return;
-    servers = list;
-    if (list.length) applyLibraryCatalog();
-    else throw new Error('No Plex servers are reachable.');
+    servers = opened.servers;
+    if (!servers.length) throw new Error('No Plex servers are reachable.');
+    // Later requests use the current connections. The open library page stays put.
+    serversSettled = opened.settled.then(list => {
+      if (!signal.aborted && list.length) servers = list;
+    }, err => {
+      if (!signal.aborted && err?.status === 401) expired(err);
+    });
+    applyLibraryCatalog();
   }).catch(err => {
     if (signal.aborted) return;
     serversPromise = null;
     opening.cancel();
     if (err?.status === 401) {
-      forgetRoom();
-      signOutPlex();
-      auth = { token: '', user: null };
-      servers = [];
-      void library.setCatalog(undefined);
-      if (currentRoomId) leaveRoom({ push: false });
-      else updateAuthUI();
+      expired(err);
     } else {
       $('library-error').textContent = 'Check your connection and make sure your Plex server is running.';
       $('library-unavailable').hidden = false;

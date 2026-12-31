@@ -97,7 +97,7 @@ if (document.documentElement.dataset.signedIn) {
   // this read only if the stored account is still the same when it mounts.
   const controller = new AbortController();
   const token = localStorage.getItem('watchnight.plex.token');
-  const promise = import('/plex.js').then(mod => mod.discoverServers(token, controller.signal));
+  const promise = import('/plex.js').then(mod => mod.openServers(token, controller.signal));
   promise.catch(() => {}); // The discovery consumer reports errors.
   const mounted = loadApp().then(app => app.startWatch({ token, controller, promise })).catch(() => {
     controller.abort();
