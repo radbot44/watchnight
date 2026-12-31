@@ -130,6 +130,7 @@ export function stageAssets() {
     'watch-subtitles.js',
     'watch-sidebar.js',
     'watch-queue-ui.js',
+    'watch/night-time.js',
     'watch-startup.js',
     'watch-library.js',
     'watch-library-choices.js',
